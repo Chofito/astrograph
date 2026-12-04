@@ -5,6 +5,13 @@
 - JS/TS: barrels that import a name and export it on its own line (`import { User } from
   "./user"; export { User }`) now resolve. References through them used to stay unresolved. The
   index is rebuilt on first use.
+- JS/TS: calls on a chain that starts at a package import or a runtime global
+  (`z.string().min(1)`, `expect(x).toBe(y)`, `new Date().getTime()`) and calls on a value returned
+  by a package function (`const qc = useQueryClient(); qc.invalidateQueries()`) are `external`
+  instead of `unresolved` or a guess by method name. `astrograph status` now counts as unresolved
+  only names that could not be found (on the reference repositories: trpc 19.7% → 11.3%, umami
+  22.6% → 16.4%), and fewer `inferred` / `ambiguous` matches point at unrelated project methods.
+  The index is rebuilt on first use.
 
 ## 0.2.2 — 2026-10-14
 

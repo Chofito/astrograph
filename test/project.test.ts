@@ -50,6 +50,19 @@ const FILES: Record<string, string> = {
 		export function listUsers(ids: string[]): UserDto[] {
 			return ids.filter((id) => UserStatus.options.includes(id)).map(toUserDto);
 		}`,
+	"src/validate.ts": `
+		import { z } from "zod";
+		import { useQueryClient } from "@tanstack/react-query";
+		class Rule { check(v: string) { return v; } }
+		const makeRule = () => new Rule();
+		export function validate(input: string) {
+			z.string().min(1).parse(input);
+			new Date().getTime();
+			const qc = useQueryClient();
+			qc.invalidateQueries();
+			makeRule().check(input);
+			mystery().check(input);
+		}`,
 	"src/models/account.ts": `export class Account { close() {} }`,
 	"src/models/index.ts": `import { Account } from "./account";\nexport { Account, Account as Acct };`,
 	"src/accounts.ts": `
@@ -155,6 +168,28 @@ describe("JS/TS resolution", () => {
 		if (!listUsers) throw new Error("no listUsers");
 		// Callees are what a symbol calls and uses; the types it mentions are left out.
 		expect(project.graph.callees(listUsers).map((e) => e.symbol?.name)).toEqual(["UserStatus", "toUserDto"]);
+	});
+
+	test("call chains rooted in packages or globals are external", () => {
+		const validate = project.graph.lookup("validate").symbol;
+		if (!validate) throw new Error("missing validate");
+		const callees = project.graph
+			.callees(validate, { includeExternal: true })
+			.map((e) => `${e.name}:${e.resolution}`)
+			.sort();
+		expect(callees).toEqual([
+			"Date:external",
+			"check:inferred",
+			"getTime:external",
+			"invalidateQueries:external",
+			"makeRule:exact",
+			"min:external",
+			"mystery:unresolved",
+			"parse:external",
+			"string:external",
+			"useQueryClient:external",
+			"z:external",
+		]);
 	});
 
 	test("JSX renders are references", () => {
