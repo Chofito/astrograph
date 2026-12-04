@@ -33,7 +33,8 @@ src/
    - *symbols*: top-level declarations and class/interface members. Code nested inside a function
      is not a symbol; its references belong to the enclosing symbol.
    - *references*: `call`, `new`, `extends`, `implements`, `render` (JSX), each with the called
-     name, a receiver (`this`, `$this->repo`, an identifier, or `?` when it is an expression), and
+     name, a receiver (`this`, `$this->repo`, an identifier, or `?` plus the chain's root
+     identifier when it is an expression: `?z` for `z.string().min()`), and
      optional type hints computed in the file (see below). JS/TS also records `type` (a name in a
      type position: annotations, generics, interface and type alias bodies) and `use` (a name read
      as a value: a callback argument, `X.y`, `{ X }`), only for names bound in the file (imports
@@ -85,7 +86,11 @@ Rules, in order:
 - **`this.field.m()` / `$this->field->m()`**: the field's declared type, found on the class or an
   ancestor (typed fields, TS parameter properties, PHP promoted params and constructor
   assignments `$this->x = $typedParam`, `@var`).
-- **`x = f()`**: typed by `f`'s declared return type (`Promise<T>` unwraps to `T`).
+- **`x = f()`**: typed by `f`'s declared return type (`Promise<T>` unwraps to `T`); if `f` is a
+  package import, calls on `x` are `external`.
+- **Call chains** (`z.string().min()`, `new Date().getTime()`): the receiver is stored as `?`
+  plus the chain's root identifier (`?z`). A root bound to a package import, or an unshadowed
+  runtime global, makes the call `external`; otherwise the unique-method-name fallback applies.
 - **PHP names** are made fully qualified at extraction time from the namespace and `use`
   imports; unqualified function calls try `Ns\f` then the global `f`, as PHP does.
 - **Anything else**: the unique-method-name fallback (`inferred` / `ambiguous`), except for

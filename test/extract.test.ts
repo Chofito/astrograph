@@ -118,9 +118,22 @@ describe("typescript", () => {
 		]);
 	});
 
-	test("complex receivers are marked unknown, not bare calls", () => {
-		const x = extract("typescript", "export function f() { items().filter(Boolean); }");
-		expect(refs(x)).toContain("f call ?.filter");
+	test("complex receivers are marked unknown, with the chain's root", () => {
+		const x = extract(
+			"typescript",
+			`export function f() {
+				items().filter(Boolean);
+				z.string().min(1);
+				new Date().getTime();
+				(await load())!.rows[0].trim();
+				[1, 2].includes(1);
+			}`,
+		);
+		expect(refs(x)).toContain("f call ?items.filter");
+		expect(refs(x)).toContain("f call ?z.min");
+		expect(refs(x)).toContain("f call ?Date.getTime");
+		expect(refs(x)).toContain("f call ?load.trim");
+		expect(refs(x)).toContain("f call ?.includes");
 	});
 
 	test("imports, require and re-exports", () => {

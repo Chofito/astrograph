@@ -479,8 +479,12 @@ function splitTarget(node: Node): { name: string | undefined; receiver: string |
 			const receiver = object?.text ?? null;
 			return {
 				name: property?.text.replace(/^#/, ""),
-				// "?" marks a receiver too complex to name (call chains, literals).
-				receiver: receiver && receiver.length <= 80 && /^[\w$#.]+$/.test(receiver) ? receiver : "?",
+				// "?" marks a receiver too complex to name (call chains, literals), followed by the
+				// chain's root identifier when it has one: `z.string().min` → "?z".
+				receiver:
+					receiver && receiver.length <= 80 && /^[\w$#.]+$/.test(receiver)
+						? receiver
+						: `?${(object && chainRoot(object)) ?? ""}`,
 			};
 		}
 		case "generic_type": {
@@ -495,6 +499,37 @@ function splitTarget(node: Node): { name: string | undefined; receiver: string |
 		default:
 			return { name: undefined, receiver: null };
 	}
+}
+
+/** The identifier a call chain starts from: `z` in `z.string().min()`, `Date` in `new Date().getTime()`. */
+function chainRoot(node: Node): string | undefined {
+	let current: Node | null = node;
+	for (let depth = 0; current && depth < 64; depth++) {
+		switch (current.type) {
+			case "identifier":
+				return current.text;
+			case "member_expression":
+			case "subscript_expression":
+				current = current.childForFieldName("object");
+				break;
+			case "call_expression":
+				current = current.childForFieldName("function");
+				break;
+			case "new_expression":
+				current = current.childForFieldName("constructor");
+				break;
+			case "parenthesized_expression":
+			case "non_null_expression":
+			case "await_expression":
+			case "as_expression":
+			case "satisfies_expression":
+				current = current.namedChild(0);
+				break;
+			default:
+				return undefined;
+		}
+	}
+	return undefined;
 }
 
 function memberNameOf(member: Node): string | undefined {
