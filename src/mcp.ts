@@ -12,6 +12,7 @@ const INSTRUCTIONS = [
 	"Every tool fits its answer to maxTokens (sensible defaults) and states what it cut and how to get it (offset=, a narrower target, or a larger maxTokens). The footer shows each answer's approximate token cost.",
 	"Code blocks are read from disk at call time and carry source line numbers: treat them as already read, and use the numbers to edit or to read neighbouring lines. The index re-syncs changed files before every call.",
 	"References tagged [inferred] were matched by a unique method name without knowing the receiver type; double-check them when it matters.",
+	"Use grep instead for literal text (messages, strings, comments, CSS classes, config keys) and for domain concepts that appear only in strings or comments; if astrograph_search or astrograph_context returns nothing relevant, switch to grep rather than rephrasing.",
 	"If a tool reports that no .astrograph index exists, offer to run `astrograph init` in the project root.",
 ].join("\n\n");
 

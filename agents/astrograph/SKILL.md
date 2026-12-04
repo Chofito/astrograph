@@ -51,8 +51,16 @@ earlier output; use `#id` when a result lists several symbols with the same name
 - "Nothing references X" means nothing in **indexed** code does. Dynamic calls (`obj[name]()`,
   `$this->$method()`, string-based DI, framework magic) are invisible to the graph.
 
-## When to use something else
+## When grep is the right tool
 
-- Files in other languages (Python, Go, CSS, templates, config): use search and direct reads.
-- Literal text (error messages, SQL, config keys): use text search.
-- No `.astrograph/` directory: offer to run `astrograph init` in the project root.
+Astrograph knows declarations and references, not text. Use grep (or your text search) first for:
+
+- Literal text: error messages, log lines, SQL, string contents, comments.
+- Domain concepts that live in strings, fields or comments rather than in a symbol name
+  ("referral", "message origin").
+- CSS classes, templates, config and `package.json` keys, and files in other languages.
+
+If `search` or `context` returns nothing relevant, switch to grep instead of rephrasing the query.
+Once grep finds the code, come back to Astrograph for its structure (`callers`, `impact`).
+
+No `.astrograph/` directory: offer to run `astrograph init` in the project root.

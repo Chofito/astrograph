@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The agent skill and the MCP server instructions now say when grep is the better tool (literal
+  text, string contents, CSS classes, config keys, concepts with no symbol name) and to switch to
+  it when `search` or `context` returns nothing relevant, so agents stop spending a round trip on
+  questions the graph cannot answer. After upgrading, run `astrograph install` to refresh the
+  installed skill; the server instructions update on their own.
 - JS/TS: barrels that import a name and export it on its own line (`import { User } from
   "./user"; export { User }`) now resolve. References through them used to stay unresolved. The
   index is rebuilt on first use.
