@@ -1,0 +1,844 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Visión de producto — Familia Astro</title>
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+    mermaid.initialize({
+      startOnLoad: true,
+      theme: 'dark',
+      securityLevel: 'loose',
+      flowchart: { curve: 'basis' },
+    });
+  </script>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --bg-elevated: #161b26;
+      --bg-card: #1c2333;
+      --border: #2d3748;
+      --text: #e8ecf4;
+      --text-muted: #9aa5b8;
+      --accent: #6ee7b7;
+      --accent-dim: #34d399;
+      --blue: #60a5fa;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --violet: #a78bfa;
+      --sidebar-w: 280px;
+      --radius: 10px;
+      --font: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      --mono: ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, monospace;
+    }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f8fafc;
+      --bg-elevated: #ffffff;
+      --bg-card: #f1f5f9;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --text-muted: #64748b;
+      --accent: #059669;
+      --accent-dim: #047857;
+    }
+  }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font);
+      font-size: 17px;
+      line-height: 1.65;
+      color: var(--text);
+      background: var(--bg);
+    }
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code, kbd {
+      font-family: var(--mono);
+      font-size: 0.88em;
+      background: var(--bg-card);
+      padding: 0.15em 0.4em;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+    }
+    pre {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem 1.25rem;
+      overflow-x: auto;
+      font-size: 0.85rem;
+      line-height: 1.5;
+    }
+    pre code { background: none; border: none; padding: 0; }
+    h1, h2, h3, h4 { line-height: 1.25; font-weight: 650; }
+    h1 { font-size: 2.1rem; margin: 0 0 0.5rem; letter-spacing: -0.02em; }
+    h2 { font-size: 1.55rem; margin: 2.5rem 0 1rem; padding-top: 0.5rem; border-top: 1px solid var(--border); }
+    h3 { font-size: 1.2rem; margin: 1.75rem 0 0.75rem; color: var(--accent-dim); }
+    h4 { font-size: 1.05rem; margin: 1.25rem 0 0.5rem; }
+    p { margin: 0 0 1rem; }
+    ul, ol { margin: 0 0 1rem; padding-left: 1.35rem; }
+    li { margin-bottom: 0.35rem; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 1rem 0 1.5rem;
+      font-size: 0.92rem;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 0.55rem 0.75rem;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: var(--bg-card); font-weight: 600; }
+    tr:nth-child(even) td { background: rgba(255,255,255,0.02); }
+
+    .layout { display: flex; min-height: 100vh; }
+    nav#sidebar {
+      position: fixed;
+      top: 0; left: 0;
+      width: var(--sidebar-w);
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--bg-elevated);
+      border-right: 1px solid var(--border);
+      padding: 1.25rem 1rem 2rem;
+      font-size: 0.82rem;
+    }
+    nav#sidebar .brand {
+      font-weight: 700;
+      font-size: 0.95rem;
+      margin-bottom: 0.25rem;
+      color: var(--accent);
+    }
+    nav#sidebar .subtitle { color: var(--text-muted); font-size: 0.78rem; margin-bottom: 1.25rem; }
+    nav#sidebar ul { list-style: none; padding: 0; margin: 0; }
+    nav#sidebar li { margin: 0; }
+    nav#sidebar a {
+      display: block;
+      padding: 0.35rem 0.5rem;
+      border-radius: 6px;
+      color: var(--text-muted);
+      text-decoration: none;
+    }
+    nav#sidebar a:hover { background: var(--bg-card); color: var(--text); }
+    nav#sidebar .section { margin-top: 0.85rem; font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); padding: 0 0.5rem; }
+
+    main {
+      margin-left: var(--sidebar-w);
+      flex: 1;
+      max-width: 52rem;
+      padding: 2.5rem 2.5rem 4rem;
+    }
+    @media (max-width: 900px) {
+      nav#sidebar { display: none; }
+      main { margin-left: 0; padding: 1.5rem; }
+    }
+
+    .hero {
+      background: linear-gradient(135deg, var(--bg-card) 0%, var(--bg-elevated) 100%);
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) + 4px);
+      padding: 1.75rem 2rem;
+      margin-bottom: 2rem;
+    }
+    .hero-meta { color: var(--text-muted); font-size: 0.9rem; margin-top: 0.75rem; }
+
+    .badge {
+      display: inline-block;
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 0.2em 0.55em;
+      border-radius: 4px;
+      vertical-align: middle;
+      margin-left: 0.35rem;
+    }
+    .badge-hoy { background: rgba(52, 211, 153, 0.2); color: var(--accent); border: 1px solid rgba(52, 211, 153, 0.35); }
+    .badge-prop { background: rgba(96, 165, 250, 0.15); color: var(--blue); border: 1px solid rgba(96, 165, 250, 0.35); }
+    .badge-riesgo { background: rgba(251, 113, 133, 0.15); color: var(--rose); border: 1px solid rgba(251, 113, 133, 0.35); }
+
+    .callout {
+      border-left: 4px solid var(--border);
+      background: var(--bg-card);
+      padding: 1rem 1.25rem;
+      margin: 1.25rem 0;
+      border-radius: 0 var(--radius) var(--radius) 0;
+      font-size: 0.95rem;
+    }
+    .callout.tip { border-color: var(--accent); }
+    .callout.warn { border-color: var(--amber); }
+    .callout.idea { border-color: var(--violet); }
+    .callout strong { display: block; margin-bottom: 0.35rem; }
+
+    .mermaid {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem;
+      margin: 1.25rem 0;
+      overflow-x: auto;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1rem;
+      margin: 1rem 0;
+    }
+    @media (max-width: 700px) { .grid-2 { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.1rem 1.25rem;
+    }
+    .card h4 { margin-top: 0; color: var(--accent-dim); }
+
+    .phase {
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.25rem;
+      margin: 1rem 0;
+      background: var(--bg-elevated);
+    }
+    .phase h3 { margin-top: 0; }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <nav id="sidebar" aria-label="Tabla de contenidos">
+    <div class="brand">Familia Astro</div>
+    <div class="subtitle">Visión de producto · Dic 2026</div>
+    <div class="section">Resumen</div>
+    <ul>
+      <li><a href="#resumen">Resumen ejecutivo</a></li>
+      <li><a href="#vision">Visión</a></li>
+      <li><a href="#personas">Personas y contextos</a></li>
+    </ul>
+    <div class="section">Estado y mercado</div>
+    <ul>
+      <li><a href="#hoy">Astrograph hoy</a></li>
+      <li><a href="#posicionamiento">Posicionamiento</a></li>
+      <li><a href="#naming">Naming: «Astro»</a></li>
+    </ul>
+    <div class="section">Producto</div>
+    <ul>
+      <li><a href="#familia">Familia de productos</a></li>
+      <li><a href="#arquitectura">Arquitectura detallada</a></li>
+      <li><a href="#mcp">Catálogo MCP</a></li>
+      <li><a href="#seguridad">Seguridad y privacidad</a></li>
+      <li><a href="#observabilidad">Observabilidad</a></li>
+      <li><a href="#eval">Evaluación y métricas</a></li>
+      <li><a href="#deploy">Despliegue y empaquetado</a></li>
+      <li><a href="#licencia">Licencia / open core</a></li>
+    </ul>
+    <div class="section">Plan</div>
+    <ul>
+      <li><a href="#roadmap">Hoja de ruta por fases</a></li>
+      <li><a href="#riesgos">Riesgos y preguntas</a></li>
+      <li><a href="#proximos">Próximos pasos</a></li>
+    </ul>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <h1>Visión de producto: de Astrograph a la familia Astro</h1>
+      <p>Documento de visión para evolucionar <strong>Astrograph</strong> — grafo de código local para agentes de programación — hacia una línea de productos cohesionada orientada a uso personal, startup y despliegue interno en empresa.</p>
+      <p class="hero-meta">
+        Repositorio: <a href="https://github.com/Chofito/astrograph">Chofito/astrograph</a> ·
+        Versión analizada: <code>0.2.2</code> ·
+        Licencia actual: Apache-2.0 ·
+        Autor de la visión: Chofito (Rodolfo Robles)
+      </p>
+      <p class="hero-meta">
+        <span class="badge badge-hoy">Hoy</span> = comportamiento verificado en el código actual ·
+        <span class="badge badge-prop">Propuesto</span> = dirección futura, no implementada
+      </p>
+    </header>
+
+    <!-- §1 -->
+    <section id="resumen">
+      <h2>1. Resumen ejecutivo</h2>
+      <p><span class="badge badge-hoy">Hoy</span> <strong>Astrograph</strong> es un binario único (Bun) que indexa TypeScript, JavaScript y PHP con tree-sitter (WASM), persiste metadatos estructurales en SQLite bajo <code>.astrograph/</code>, y expone <strong>11 herramientas</strong> idénticas vía CLI y servidor MCP stdio. No hay red en tiempo de ejecución, ni embeddings, ni LLM. Cada referencia entre símbolos lleva etiqueta de confianza (<code>exact</code>, <code>inferred</code>, <code>ambiguous</code>, <code>external</code>, <code>unresolved</code>). El objetivo medible es reducir llamadas a herramientas, tokens y errores frente a grep + lectura de archivos (eval A/B en <code>scripts/eval.ts</code>).</p>
+      <p><span class="badge badge-prop">Propuesto</span> La familia <strong>Astro</strong> unifica varias fuentes de contexto para agentes bajo <strong>un motor central</strong>: conectores (código, documentos, Jira, Confluence, …), un modelo de datos común (fuentes, ítems, fragmentos, aristas, ACL), recuperación híbrida (FTS + opcional vectores) con filtrado por permisos, y dos modos de despliegue desde el mismo núcleo (SQLite local / Postgres + pgvector en servidor con SSO). <strong>Astro MCP</strong> sería la capa de interfaz (stdio local, HTTP remoto) reutilizando un único registro de herramientas.</p>
+      <p>La pieza que hoy existe en producción encaja como <strong>Astro Code</strong> (evolución directa de Astrograph). <strong>Astro Documents</strong>, <strong>Astro Server</strong> y la orquestación tipo Xirp son extensiones planificadas, no código actual.</p>
+    </section>
+
+    <!-- §2 -->
+    <section id="vision">
+      <h2>2. Visión</h2>
+      <blockquote class="callout idea">
+        <strong>Inspiración del propietario</strong>
+        Una línea de productos «Astro», inspirada en el enfoque de Spotify (Xirp para sesiones de agente + Portal/Backstage como contexto organizacional vía MCP), usable en cuatro contextos: proyectos personales, programación diaria, una startup con amigos, y el trabajo (herramienta interna hospedada para desarrolladores y product owners).
+      </blockquote>
+      <p><strong>Principio rector:</strong> el agente de código no debería gastar el presupuesto de contexto en adivinar estructura ni en leer archivos enteros. Debe obtener <em>la respuesta estructural correcta</em> en pocas llamadas, con honestidad sobre incertidumbre, y — en entorno corporativo — <em>solo lo que el usuario tiene permiso de ver</em>.</p>
+      <p><strong>Métrica de éxito (heredada del ROADMAP):</strong> por tarea real, comparar con vs sin el producto: número de tool calls, tokens y corrección. Cualquier feature nueva debe justificarse moviendo esa métrica o eliminando dolor real de uso.</p>
+      <p><strong>Presupuesto de indexación (heredado de AGENTS.md / CI):</strong> en repos de referencia (<code>eval/repos/</code>), el tiempo y la memoria pico no pueden regresar más de un 20&nbsp;% respecto a la rama base (<code>bun run bench</code> en PR).</p>
+    </section>
+
+    <!-- §3 -->
+    <section id="personas">
+      <h2>3. Personas y contextos de uso</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h4>Personal / side projects</h4>
+          <p>Desarrollador individual (Chofito). Quiere instalar con un curl, sin cuentas ni SaaS. El índice vive en el portátil; MCP stdio con Cursor/Codex/Claude Code. Prioridad: velocidad, cero fricción, promesa «tu código no sale de la máquina».</p>
+        </div>
+        <div class="card">
+          <h4>Programación cotidiana</h4>
+          <p>Mismo perfil, uso intensivo con agentes. Necesita <code>context</code>, <code>outline</code>, <code>impact</code> y presupuestos de tokens. Dogfooding alimenta ROADMAP y DECISIONS.</p>
+        </div>
+        <div class="card">
+          <h4>Startup (amigos)</h4>
+          <p>Equipo pequeño, varios repos, algo de Confluence/Notion/Jira. Necesitan un servidor compartido (Postgres), OAuth por desarrollador, conectores de docs y tickets, sin equipo de plataforma dedicado.</p>
+        </div>
+        <div class="card">
+          <h4>Empresa (devs + POs)</h4>
+          <p>IT hospeda <strong>Astro Server</strong>. Devs: mismas herramientas MCP sobre código. POs: búsqueda en PRDs, Jira, Confluence con ACL sincronizado. Requisitos: SSO, auditoría, residencia de datos, secretos gestionados, observabilidad.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- §4 -->
+    <section id="hoy">
+      <h2>4. Estado actual: Astrograph <span class="badge badge-hoy">Hoy</span></h2>
+
+      <h3>4.1 Qué hace el producto</h3>
+      <ul>
+        <li><strong>Indexación incremental:</strong> <code>git ls-files</code> (o walk con <code>.gitignore</code>), exclusión de <code>node_modules</code>, límites de tamaño; diff por <code>size</code>/<code>mtime</code>; hash de contenido; re-parse solo si cambió (<code>src/core/indexer.ts</code>).</li>
+        <li><strong>Extracción:</strong> tree-sitter WASM embebido en el binario (<code>parser.ts</code>, extractores <code>typescript.ts</code> / <code>php.ts</code>). Símbolos, referencias (<code>call</code>, <code>new</code>, <code>extends</code>, JSX, tipos, etc.) e imports en tablas SQLite.</li>
+        <li><strong>Enlace:</strong> pasada lineal que resuelve referencias (<code>link.ts</code>) sin compilador TypeScript (DECISIONS: memoria acotada).</li>
+        <li><strong>Consultas:</strong> capa de solo lectura <code>graph.ts</code> + formato con presupuesto de tokens <code>format.ts</code>.</li>
+        <li><strong>Interfaces:</strong> un catálogo en <code>tools.ts</code> → comandos CLI + herramientas <code>astrograph_*</code> en <code>mcp.ts</code> (transporte <strong>stdio únicamente</strong>).</li>
+        <li><strong>Sincronización:</strong> antes de cada tool MCP, <code>project.ensureFresh()</code> (sin daemon; WAL SQLite).</li>
+        <li><strong>Código en respuestas:</strong> leído del disco en tiempo de consulta; <strong>no</strong> se almacena cuerpo de funciones en el índice (solo firmas, nombres, rutas, líneas).</li>
+      </ul>
+
+      <h3>4.2 Esquema SQLite actual (SCHEMA_VERSION = 7)</h3>
+      <pre><code>meta
+files     → path, lang, size, mtime, hash, lines, error
+symbols   → name, qualified_name, kind, parent_id, líneas, signature, return_type
+refs      → from_id, kind, name, receiver, hints, line, target_id, resolution
+imports   → local, imported, source, reexport, resolved_file_id</code></pre>
+      <p>Sin <code>repo_id</code>, sin FTS5, sin tablas de chunks de texto libre, sin ACL, sin multi-tenant.</p>
+
+      <h3>4.3 Las 11 herramientas (CLI = MCP)</h3>
+      <table>
+        <thead><tr><th>Herramienta</th><th>Propósito</th><th>maxTokens por defecto</th></tr></thead>
+        <tbody>
+          <tr><td><code>context</code></td><td>Tarea en lenguaje natural → símbolos rankeados + callers/callees + código</td><td>6000</td></tr>
+          <tr><td><code>outline</code></td><td>Firmas y rangos de línea sin cuerpos (archivo, directorio o clase)</td><td>3000</td></tr>
+          <tr><td><code>search</code></td><td>Búsqueda de símbolos por nombre (SQL <code>LIKE</code> + ranking heurístico)</td><td>1500</td></tr>
+          <tr><td><code>node</code></td><td>Detalle de un símbolo</td><td>4000</td></tr>
+          <tr><td><code>callers</code> / <code>callees</code></td><td>Flujo de llamadas</td><td>2000</td></tr>
+          <tr><td><code>impact</code></td><td>Dependientes transitivos antes de editar</td><td>2500</td></tr>
+          <tr><td><code>trace</code></td><td>Camino más corto entre símbolos (BFS)</td><td>—</td></tr>
+          <tr><td><code>explore</code></td><td>Código agrupado por archivo según términos</td><td>6000</td></tr>
+          <tr><td><code>files</code></td><td>Árbol / listado de archivos indexados</td><td>2500</td></tr>
+          <tr><td><code>status</code></td><td>Salud del índice y calidad de resolución</td><td>—</td></tr>
+        </tbody>
+      </table>
+      <p>Parámetro opcional MCP: <code>projectPath</code> para abrir proyectos distintos del CWD del servidor.</p>
+
+      <h3>4.4 Recuperación «semántica» hoy</h3>
+      <p><code>context</code> y <code>explore</code> no usan embeddings. <code>extractTerms</code> tokeniza la tarea (camelCase, PHP namespaces, stemming rudimentario de sufijos <code>-ing/-ed</code>), ejecuta consultas <code>LIKE</code> sobre nombres de símbolos y puntúa por coincidencias, tipo de símbolo, grado en el grafo, y bonificación «<code>Indexer.sync</code>» cuando método y clase encajan con términos distintos.</p>
+      <p><code>search</code> filtra con <code>LIKE</code> en <code>name</code> y <code>qualified_name</code>, luego re-rankea en memoria (coincidencia exacta, prefijo, exportado, longitud de ruta).</p>
+
+      <h3>4.5 Fortalezas</h3>
+      <ul>
+        <li>Binario único multiplataforma; instalador con verificación SHA256 (<code>apps/site/public/install.sh</code>).</li>
+        <li>Honestidad explícita en resolución; sin «alucinar» enlaces.</li>
+        <li>Presupuestos de tokens y cortes anunciados (DECISIONS).</li>
+        <li>Índice desechable: sin migraciones; <code>SCHEMA_VERSION</code> fuerza rebuild.</li>
+        <li>CI seria: typecheck, biome, tests, compile smoke, shellcheck installer, bench 20&nbsp;% en PRs.</li>
+        <li>Harness A/B (<code>bun run eval</code>) con Claude Code, brazos with/without MCP.</li>
+        <li>Sitio de documentación separado (<code>apps/site</code>, Next.js + Fumadocs).</li>
+      </ul>
+
+      <h3>4.6 Límites honestos (brechas vs visión)</h3>
+      <ul>
+        <li>Solo TS/JS/PHP; sin Python/Go (en ROADMAP «Later»).</li>
+        <li>Sin ingestión de Markdown/PDF/Jira/Confluence.</li>
+        <li>Sin FTS5/BM25 ni vectores; búsqueda léxica sobre nombres de símbolos.</li>
+        <li>Sin grafo preciso SCIP/LSP; inferencia heurística sin compilador.</li>
+        <li>MCP solo stdio; sin HTTP, OAuth ni multi-usuario.</li>
+        <li>Un SQLite por proyecto; sin <code>tenant</code> / <code>repo_id</code> centralizado.</li>
+        <li>Sin daemon: sync antes de cada consulta (trade-off deliberado).</li>
+        <li>ROADMAP «Now»: publicar rewrite 0.2.x, correr eval pendiente, decidir explorador 3D vs solo web.</li>
+      </ul>
+
+      <div class="callout tip">
+        <strong>Promesa de red (SECURITY.md)</strong>
+        El binario en runtime no hace peticiones de red. La única red es el instalador que descarga releases de GitHub. Esto es diferente del modo servidor propuesto, que <em>sí</em> requeriría red controlada.
+      </div>
+    </section>
+
+    <!-- §5 -->
+    <section id="posicionamiento">
+      <h2>5. Posicionamiento frente a referentes</h2>
+
+      <h3>5.1 Spotify Xirp + Portal</h3>
+      <p><strong>Xirp</strong> (macOS): orquesta sesiones paralelas de agentes de código en <em>git worktrees</em> — productividad del desarrollador, no indexación. <strong>Portal</strong> (Backstage comercial): catálogo de software, docs y permisos organizacionales expuestos vía MCP.</p>
+      <table>
+        <thead><tr><th>Capa</th><th>Spotify</th><th>Astrograph hoy</th><th>Familia Astro (propuesta)</th></tr></thead>
+        <tbody>
+          <tr><td>Orquestación de agentes</td><td>Xirp</td><td>No</td><td>Opcional: «Astro Sessions» (ver §5.4)</td></tr>
+          <tr><td>Contexto de código</td><td>Parcial vía IDE</td><td>Core fuerte, local</td><td>Astro Code (+ SCIP opcional)</td></tr>
+          <tr><td>Contexto org/docs</td><td>Portal MCP</td><td>No</td><td>Astro Documents + conectores</td></tr>
+          <tr><td>Permisos</td><td>Portal ACL</td><td>N/A (local)</td><td>ACL en recuperación (Server)</td></tr>
+          <tr><td>Despliegue</td><td>SaaS Spotify</td><td>Local binario</td><td>Local + Astro Server self-hosted</td></tr>
+        </tbody>
+      </table>
+
+      <h3>5.2 Comparables</h3>
+      <ul>
+        <li><strong>Sourcegraph:</strong> navegación precisa (SCIP), MCP corporativo — referente en «exactitud» de grafo.</li>
+        <li><strong>Onyx</strong> (OSS): conectores Jira/Confluence, sync de permisos — referente en documentos + ACL.</li>
+        <li><strong>Glean:</strong> búsqueda empresarial con MCP y permisos — referente en recuperación híbrida a escala.</li>
+      </ul>
+      <p><strong>Diferenciador propuesto de Astro:</strong> motor único pequeño (filosofía Astrograph: sin capas innecesarias), binario local por defecto, misma API de herramientas en local y servidor, y foco explícito en <em>agentes de código</em> (presupuestos de tokens, footers de coste, honestidad de resolución).</p>
+
+      <h3>5.3 Diagrama de contexto</h3>
+      <div class="mermaid">
+flowchart TB
+  subgraph usuarios [Usuarios]
+    Dev[Desarrollador]
+    PO[Product Owner]
+    Agent[Agente IA]
+  end
+  subgraph astro_hoy [Astrograph hoy]
+    CLI[CLI astrograph]
+    MCPs[MCP stdio]
+    SQLite[(SQLite .astrograph)]
+    CodeRepo[(Repo TS/JS/PHP)]
+  end
+  subgraph astro_fut [Familia Astro propuesta]
+    Server[Astro Server]
+    PG[(Postgres + pgvector)]
+    Docs[Astro Documents]
+    Code[Astro Code]
+    MCPr[MCP HTTP/OAuth]
+  end
+  Dev --> CLI
+  Agent --> MCPs
+  MCPs --> SQLite
+  CodeRepo --> SQLite
+  Dev --> MCPr
+  PO --> MCPr
+  Agent --> MCPr
+  MCPr --> Server
+  Server --> PG
+  Code --> PG
+  Docs --> PG
+      </div>
+
+      <h3 id="xirp-sessions">5.4 ¿Una app tipo Xirp en la familia?</h3>
+      <p><span class="badge badge-prop">Propuesto · opcional</span> Podría existir <strong>Astro Sessions</strong> (nombre tentativo): gestión de worktrees, prompts paralelos, y enlace a índices por rama. No compite con el motor de indexación; es UX de orquestación. Candidata a producto separado o integración con hosts (Cursor ya paraleliza agentes). <strong>Decisión pendiente:</strong> construir vs integrar solo con Cursor/Claude Code.</p>
+    </section>
+
+    <!-- §6 -->
+    <section id="naming">
+      <h2>6. Consideración de naming: «Astro» <span class="badge badge-riesgo">Riesgo</span></h2>
+      <p>El propietario propone la marca <strong>Astro</strong> para la familia. Existe colisión fuerte con <a href="https://astro.build">Astro</a> (framework web). Riesgos: confusión en npm/búsquedas, SEO, y paquetes Docker.</p>
+      <table>
+        <thead><tr><th>Opción</th><th>Pros</th><th>Contras</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Astro</strong> (preferencia del owner)</td><td>Corta, memorable, metáfora espacial coherente con «Astrograph»</td><td>Colisión con astro.build</td></tr>
+          <tr><td><strong>Astrograph</strong> como paraguas</td><td>Nombre actual, distintivo</td><td>Largo; «graph» suena solo a código</td></tr>
+          <tr><td><strong>Chofito Astro</strong> / dominio propio</td><td>Desambiguación (ya usan chofito.dev)</td><td>Menos «producto global»</td></tr>
+          <tr><td><strong>Astrokit</strong>, <strong>Stargraph</strong></td><td>Únicos</td><td>Rebranding desde Astrograph</td></tr>
+        </tbody>
+      </table>
+      <p>Este documento usa <strong>Astro</strong> por petición del propietario, marcando el riesgo. <strong>Fase 1</strong> incluye decisión formal registrada en DECISIONS.md.</p>
+    </section>
+
+    <!-- §7 -->
+    <section id="familia">
+      <h2>7. Familia de productos</h2>
+      <p>Modelo conceptual: <strong>un núcleo</strong>, <strong>conectores</strong>, <strong>dos modos de almacenamiento</strong>, <strong>MCP como fachada</strong>.</p>
+
+      <div class="grid-2">
+        <div class="card">
+          <h4>Astro Code <span class="badge badge-hoy">parcial</span></h4>
+          <p>Evolución de Astrograph. Indexa repos de código, grafo de símbolos y referencias, herramientas estructurales. Hoy: TS/JS/PHP. Futuro: más lenguajes, SCIP opcional, <code>affected</code> para CI.</p>
+        </div>
+        <div class="card">
+          <h4>Astro Documents <span class="badge badge-prop">Propuesto</span></h4>
+          <p>Ingesta Markdown, PDF, wikis, Jira, Confluence. Produce ítems y chunks con metadatos y aristas (ticket ↔ doc ↔ código si hay enlaces).</p>
+        </div>
+        <div class="card">
+          <h4>Astro Server <span class="badge badge-prop">Propuesto</span></h4>
+          <p>Despliegue centralizado: API, Postgres, workers de indexación, SSO, multi-repo, ACL. POs y devs comparten instancia.</p>
+        </div>
+        <div class="card">
+          <h4>Astro MCP <span class="badge badge-hoy">parcial</span></h4>
+          <p>Hoy: MCP stdio local atado al binario. Futuro: mismo registro de herramientas vía HTTP streamable contra Server, o stdio contra índice local (Code ± Documents).</p>
+        </div>
+      </div>
+
+      <div class="mermaid">
+flowchart LR
+  subgraph core [Núcleo Astro propuesto]
+    Ing[Indexador]
+    Ret[Recuperación híbrida]
+    ACLf[Filtro ACL]
+    Store[Abstracción storage]
+  end
+  subgraph connectors [Conectores]
+    C1[Code TS/JS/PHP...]
+    C2[Markdown / PDF]
+    C3[Jira / Confluence]
+  end
+  subgraph iface [Interfaces]
+    MCP[MCP tools]
+    CLI2[CLI]
+    API[REST / GraphQL]
+  end
+  C1 --> Ing
+  C2 --> Ing
+  C3 --> Ing
+  Ing --> Store
+  Store --> Ret
+  Ret --> ACLf
+  ACLf --> MCP
+  ACLf --> CLI2
+  ACLf --> API
+      </div>
+
+      <p><strong>Regla de diseño heredada:</strong> «Un catálogo de herramientas» (<code>tools.ts</code>) — toda query nueva se define una vez y se expone en CLI y MCP.</p>
+    </section>
+
+    <!-- §8 -->
+    <section id="arquitectura">
+      <h2>8. Arquitectura detallada <span class="badge badge-prop">Propuesto</span> (+ anclas en código actual)</h2>
+
+      <h3>8.1 Modelo de datos unificado (bosquejo)</h3>
+      <pre><code>-- Capa lógica (servidor); local puede mapear a SQLite simplificado
+
+sources(id, kind, uri, config_json, tenant_id?, last_sync_at)
+items(id, source_id, external_id, title, mime, lang, path_or_url, metadata_json)
+chunks(id, item_id, ord, text, heading_path, byte_start, byte_end, embedding?)
+edges(id, from_kind, from_id, to_kind, to_id, edge_type, confidence?)
+acl_principals(id, external_id, kind)          -- user, group, role
+acl_grants(chunk_id | item_id, principal_id, permission)  -- read, ...
+code_symbols(...)  -- evolución de symbols + refs actuales, con repo_id
+
+-- FTS: chunks_fts(chunk_id, text) USING fts5
+-- Vectores: chunks.embedding en pgvector (servidor) o tabla separada</code></pre>
+      <p>El esquema actual (<code>files</code>/<code>symbols</code>/<code>refs</code>) es un subconjunto especializado cuando <code>source.kind = 'git_repo'</code> y <code>storage = sqlite_local</code>.</p>
+
+      <h3>8.2 Interfaz de conectores</h3>
+      <pre><code>interface Connector {
+  id: string;
+  scan(ctx: ConnectorContext): AsyncIterable&lt;DiscoveredItem&gt;;
+  fetch(item: DiscoveredItem): Promise&lt;RawDocument&gt;;
+  parse(raw: RawDocument): Promise&lt;{ chunks: Chunk[]; edges: Edge[]; acl?: Grant[] }&gt;;
+  aclSync?(ctx): Promise&lt;void&gt;;  // Jira/Confluence: obligatorio en Server
+}</code></pre>
+      <p><span class="badge badge-hoy">Hoy</span> El «conector código» está acoplado a <code>scan.ts</code> + extractores + <code>indexer.ts</code>, sin abstracción genérica.</p>
+
+      <h3>8.3 Pipeline de indexación</h3>
+      <ol>
+        <li><strong>Descubrimiento</strong> — git ls-files / API Jira / crawl wiki.</li>
+        <li><strong>Diff incremental</strong> — hoy: mtime+hash; servidor: cursor de sincronización por <code>source</code>.</li>
+        <li><strong>Parseo</strong> — tree-sitter (código), parsers MD/PDF, HTML Confluence.</li>
+        <li><strong>Chunking</strong> — código: por símbolo (ya implícito); docs: por encabezados + tamaño máximo; overlap opcional para FTS.</li>
+        <li><strong>Grafo</strong> — refs de código (hoy); enlaces explícitos y menciones en docs (propuesto).</li>
+        <li><strong>Embeddings</strong> — opcionales, job asíncrono; nunca bloquean indexación base (DECISIONS: presupuesto de rendimiento).</li>
+        <li><strong>Publicar</strong> — transacción en storage; invalidar cachés de consulta.</li>
+      </ol>
+
+      <div class="mermaid">
+sequenceDiagram
+  participant Conn as Conector
+  participant Ing as Indexador
+  participant Parse as Parser
+  participant Link as Enlazador
+  participant DB as Storage
+  Conn->>Ing: items cambiados
+  Ing->>Parse: contenido
+  Parse->>Link: chunks + refs crudas
+  Link->>DB: símbolos/resolución o chunks+edges
+  Note over Ing,DB: Código actual: pasos 1-4+link en un solo proceso Bun
+      </div>
+
+      <h3>8.4 Recuperación híbrida y ranking</h3>
+      <p><span class="badge badge-prop">Propuesto</span></p>
+      <ul>
+        <li><strong>FTS5/BM25</strong> sobre chunks y títulos; filtros <code>kind:</code>, <code>path:</code>, <code>source:</code> (ya deseado en ROADMAP para <code>search</code>).</li>
+        <li><strong>Señal estructural</strong> — reusar ranking de <code>rankByTerms</code> y grafo (grado, distancia en calls) para código.</li>
+        <li><strong>Vectores</strong> — fusión RRF o pesos configurables; desactivados en modo local sin GPU si el usuario no opta in.</li>
+        <li><strong>Presupuesto de tokens</strong> — mantener <code>Out</code> / <code>maxTokens</code> en todos los formatters.</li>
+      </ul>
+
+      <h3>8.5 ACL y sincronización de permisos</h3>
+      <p>Solo relevante en <strong>Astro Server</strong>. Estrategias:</p>
+      <ul>
+        <li><strong>Conector con token de usuario</strong> (startup): cada dev indexa Jira/Confluence con su PAT; grants por chunk al usuario.</li>
+        <li><strong>Sync de sistema</strong> (empresa): service account + mirror de permisos Atlassian; refresco periódico.</li>
+        <li><strong>Evaluación en query</strong>: toda búsqueda hace <code>JOIN</code> con <code>acl_grants</code> para el principal del JWT SSO.</li>
+        <li><strong>Código fuente</strong>: repos públicos internos vs ACL de GitLab/GitHub (fase 3).</li>
+      </ul>
+
+      <h3>8.6 Abstracción de almacenamiento</h3>
+      <table>
+        <thead><tr><th>Modo</th><th>Backend</th><th>Uso</th></tr></thead>
+        <tbody>
+          <tr><td>Local personal</td><td>SQLite WAL (como hoy)</td><td>Un proyecto, sin red</td></tr>
+          <tr><td>Local multi-fuente</td><td>SQLite con <code>sources</code></td><td>Code + carpeta docs</td></tr>
+          <tr><td>Server</td><td>Postgres + FTS + pgvector</td><td>Equipo / empresa</td></tr>
+        </tbody>
+      </table>
+      <p>Principio Astrograph conservado: el índice es <strong>caché desechable</strong>; en servidor, rebuild por <code>source</code> sigue siendo válido.</p>
+
+      <h3>8.7 Modos de despliegue</h3>
+      <div class="mermaid">
+flowchart TB
+  subgraph local [Modo local]
+    B1[binario astrograph / astro]
+    S1[(SQLite)]
+    B1 --> S1
+  end
+  subgraph server [Modo servidor]
+    LB[Ingress TLS]
+    APIg[API + MCP HTTP]
+    W[Workers indexación]
+    P[(Postgres)]
+    LB --> APIg --> P
+    W --> P
+  end
+      </div>
+
+      <h3>8.8 Auth: SSO / OAuth</h3>
+      <p><span class="badge badge-prop">Propuesto</span> MCP remoto con OAuth 2.1 / DCR; CLI con device flow. Integración OIDC corporativa (Azure AD, Okta). Local: sin auth (confianza en máquina del usuario).</p>
+
+      <h3>8.9 Multi-tenancy</h3>
+      <p><code>tenant_id</code> en <code>sources</code> y filas derivadas; aislamiento lógico en Postgres (schema por tenant solo si compliance lo exige).</p>
+
+      <h3>8.10 API de servidor (bosquejo)</h3>
+      <ul>
+        <li><code>POST /v1/sources</code> — registrar repo o conector</li>
+        <li><code>POST /v1/sync</code> — disparar indexación</li>
+        <li><code>GET /v1/search</code> — híbrido con ACL</li>
+        <li><code>POST /v1/mcp</code> — transporte MCP streamable HTTP</li>
+        <li><code>GET /v1/health</code>, <code>GET /v1/metrics</code></li>
+      </ul>
+    </section>
+
+    <!-- §9 -->
+    <section id="mcp">
+      <h2>9. Diseño del catálogo MCP</h2>
+
+      <h3>9.1 Hoy <span class="badge badge-hoy">Hoy</span></h3>
+      <p>Prefijo <code>astrograph_</code> + nombre de comando. Instrucciones estáticas en <code>mcp.ts</code> (preferir context, outline antes de leer archivos, etiquetas [inferred]). Footer: <code>≈Nk tokens · N files indexed, synced X ago</code>.</p>
+
+      <h3>9.2 Propuesta por módulo <span class="badge badge-prop">Propuesto</span></h3>
+      <table>
+        <thead><tr><th>Módulo</th><th>Ejemplos de herramientas</th><th>Notas</th></tr></thead>
+        <tbody>
+          <tr><td>Code (existentes)</td><td><code>astro_code_context</code>, <code>astro_code_impact</code>, …</td><td>Alias gradual de <code>astrograph_*</code></td></tr>
+          <tr><td>Documents</td><td><code>astro_docs_search</code>, <code>astro_docs_page</code>, <code>astro_docs_related</code></td><td>Chunks con citas [doc:slug#section]</td></tr>
+          <tr><td>Unified</td><td><code>astro_unified_context</code></td><td>Fusiona ranking código + docs para una tarea</td></tr>
+          <tr><td>Admin (Server)</td><td><code>astro_admin_sources</code>, <code>astro_admin_reindex</code></td><td>Solo rol admin; no expuesto en binario local</td></tr>
+        </tbody>
+      </table>
+      <p>Un registro TypeScript único (evolución de <code>TOOLS</code>) con metadatos <code>module</code>, <code>requiresServer</code>, <code>minRole</code>.</p>
+    </section>
+
+    <!-- §10 -->
+    <section id="seguridad">
+      <h2>10. Seguridad y privacidad</h2>
+
+      <h3>10.1 Modo local (hoy)</h3>
+      <ul>
+        <li>Sin red en runtime; sin ejecución de código del repo (solo parse WASM).</li>
+        <li>Escritura solo bajo <code>.astrograph/</code> (SECURITY.md).</li>
+        <li>El índice contiene nombres, firmas, rutas — tratar como sensible; no commitear <code>graph.db</code>.</li>
+        <li>Instalador: verificación SHA256; escape hatch <code>ASTROGRAPH_SKIP_CHECKSUM=1</code> documentado.</li>
+      </ul>
+
+      <h3>10.2 Modo servidor (propuesto)</h3>
+      <ul>
+        <li>Secretos en vault/K8s secrets; nunca en índice.</li>
+        <li>Cifrado en tránsito (TLS) y en reposo (Postgres TDE / disco).</li>
+        <li>PII en docs: clasificación por conector; retención y derecho de borrado.</li>
+        <li>Residencia de datos: despliegue regional (EU vs US) por tenant.</li>
+        <li>Auditoría: quién consultó qué chunk (empresa).</li>
+        <li>Threat model: indexar repos no confiables = DoS por tamaño (mitigar con <code>maxFileSize</code> y cuotas).</li>
+      </ul>
+
+      <div class="callout warn">
+        <strong>Cambio de promesa</strong>
+        La promesa «sin red» aplica al <strong>modo local</strong>. Astro Server y conectores cloud <em>requieren</em> red; el producto debe etiquetar claramente el modo activo en CLI/MCP (<code>status</code> ampliado).
+      </div>
+    </section>
+
+    <!-- §11 -->
+    <section id="observabilidad">
+      <h2>11. Observabilidad <span class="badge badge-prop">Propuesto</span></h2>
+      <p><span class="badge badge-hoy">Hoy</span> Solo salida humana: footers de tokens, <code>status</code>, logs stderr del proceso MCP.</p>
+      <p><span class="badge badge-prop">Servidor:</span> OpenTelemetry (trazas por sync y query), métricas Prometheus (latencia p95 de herramientas, tamaño de índice, cola de workers), logs estructurados JSON, health checks para K8s.</p>
+    </section>
+
+    <!-- §12 -->
+    <section id="eval">
+      <h2>12. Evaluación y métricas</h2>
+
+      <h3>12.1 Harness actual <span class="badge badge-hoy">Hoy</span></h3>
+      <p><code>bun run eval</code> clona repos públicos (<code>eval/repos/*.json</code>), ejecuta tareas con Claude Code en brazos <code>with</code>/<code>without</code> MCP, entorno limpio (sin skills salvo plugin eval), herramientas Read/Grep/Glob/Bash limitado. Grading por hechos esperados en la respuesta. Resultados en <code>eval/results/&lt;timestamp&gt;/</code>.</p>
+
+      <h3>12.2 Métricas de producto</h3>
+      <ul>
+        <li>Tool calls, tokens, coste USD, tiempo, score de corrección (eval).</li>
+        <li>Calidad de índice: % refs <code>exact</code> vs <code>inferred</code> (<code>status</code>).</li>
+        <li><span class="badge badge-prop">Futuro</span> Recall@k en búsqueda documental; nDCG en ranking híbrido; tasa de violaciones ACL (debe ser 0).</li>
+      </ul>
+
+      <h3>12.3 Flujo de consulta (propuesto)</h3>
+      <div class="mermaid">
+sequenceDiagram
+  participant Ag as Agente
+  participant MCP as Astro MCP
+  participant Core as Núcleo
+  participant ACL as ACL
+  participant DB as Storage
+  Ag->>MCP: tool call + JWT
+  MCP->>Core: ensureFresh / query
+  Core->>DB: FTS + grafo + opcional vector
+  DB->>ACL: filtrar chunks
+  ACL->>Core: resultados permitidos
+  Core->>MCP: texto con presupuesto tokens
+  MCP->>Ag: respuesta + footer
+      </div>
+    </section>
+
+    <!-- §13 -->
+    <section id="deploy">
+      <h2>13. Despliegue y empaquetado</h2>
+
+      <h3>13.1 Hoy <span class="badge badge-hoy">Hoy</span></h3>
+      <ul>
+        <li><code>bun build --compile</code> → <code>dist/astrograph</code>; workflow Release construye 4 targets + SHA256SUMS.</li>
+        <li><code>astrograph install</code> registra MCP en Claude, Cursor, Codex, opencode.</li>
+        <li>Sitio: workflow <code>site.yml</code>, docs en <code>apps/site/content/docs/</code>.</li>
+      </ul>
+
+      <h3>13.2 Propuesta servidor</h3>
+      <ul>
+        <li>Imagen Docker multi-stage (API + worker).</li>
+        <li>Chart Helm: Postgres, migraciones, ingress, secrets, HPA en workers.</li>
+        <li>Misma versión semántica para binario local y imagen servidor (monorepo).</li>
+      </ul>
+    </section>
+
+    <!-- §14 -->
+    <section id="licencia">
+      <h2>14. Licencia y open core</h2>
+      <p><span class="badge badge-hoy">Hoy</span> Todo Apache-2.0.</p>
+      <p><span class="badge badge-prop">Propuesta a debatir</span></p>
+      <ul>
+        <li><strong>Core OSS:</strong> conectores básicos (Markdown, git), motor local, CLI, MCP stdio.</li>
+        <li><strong>Enterprise (licencia comercial opcional):</strong> conectores Atlassian con sync ACL, SSO avanzado, auditoría, soporte — si algún día hay negocio B2B.</li>
+        <li>Mantener alineación con espíritu del proyecto: sin feature flags en código; si se bifurca, que sea por módulos empaquetados, no por «shims» (DECISIONS).</li>
+      </ul>
+    </section>
+
+    <!-- §15 -->
+    <section id="roadmap">
+      <h2>15. Hoja de ruta por fases</h2>
+
+      <div class="phase">
+        <h3>Fase 1 — Personal <span class="badge badge-prop">Propuesto</span> (+ cierre 0.2.x <span class="badge badge-hoy">Now</span>)</h3>
+        <ul>
+          <li>Completar ROADMAP Now: merge rewrite, tag v0.2.x, dogfooding MCP.</li>
+          <li><strong>Ejecutar eval A/B</strong> pendiente; ordenar «Next» con datos.</li>
+          <li>FTS5 en SQLite para texto/chunks (Markdown local como primer conector).</li>
+          <li>Filtros <code>kind:</code> / <code>path:</code> en búsqueda (ya en ROADMAP Next).</li>
+          <li>Interfaz <code>storage</code> interna sin romper binario.</li>
+          <li>Decisión de naming Astro vs alternativas → DECISIONS.md.</li>
+        </ul>
+        <p><strong>Criterios de éxito:</strong> eval muestra reducción ≥X% tokens (definir tras primera corrida); bench CI verde; conector MD indexa README del propio repo; sin regresión promesa local sin red.</p>
+      </div>
+
+      <div class="phase">
+        <h3>Fase 2 — Startup</h3>
+        <ul>
+          <li>Backend Postgres + <code>repo_id</code> / multi-source.</li>
+          <li>MCP HTTP con OAuth; device flow para CLI.</li>
+          <li>Conector Jira/Confluence (token por usuario).</li>
+          <li>Lenguajes Python/Go (ROADMAP Later, posible adelanto).</li>
+          <li>SCIP/LSP opcional para subir <code>inferred</code> → <code>exact</code> donde valga la pena.</li>
+        </ul>
+        <p><strong>Criterios de éxito:</strong> 3+ devs usando Server semanalmente; búsqueda unificada código+ticket; latencia MCP p95 &lt; 2s en consultas típicas.</p>
+      </div>
+
+      <div class="phase">
+        <h3>Fase 3 — Servidor en el trabajo</h3>
+        <ul>
+          <li>ACL a nivel chunk + SSO corporativo.</li>
+          <li>Auditoría, gestión de secretos, políticas de retención.</li>
+          <li>Docker/Helm, observabilidad OTel, evals de recuperación con conjunto interno.</li>
+          <li>POs usan <code>astro_docs_search</code> sin acceso a repos privados fuera de ACL.</li>
+        </ul>
+        <p><strong>Criterios de éxito:</strong> aprobación security review; 0 fugas en tests ACL; adopción medida en equipos dev+producto.</p>
+      </div>
+
+      <h3>Relación con ROADMAP actual del repo</h3>
+      <table>
+        <thead><tr><th>ROADMAP.md</th><th>Fase visión</th></tr></thead>
+        <tbody>
+          <tr><td>Ship 0.2.0, eval, decidir web</td><td>Fase 1</td></tr>
+          <tr><td>affected, dedup sesión, search recall</td><td>Fase 1</td></tr>
+          <tr><td>Python/Go, memoria, installer toml</td><td>Fase 1–2</td></tr>
+          <tr><td>Not doing: daemon, compilador, migraciones, source en índice</td><td>Se mantiene salvo nueva DECISION</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- §16 -->
+    <section id="riesgos">
+      <h2>16. Riesgos y preguntas abiertas</h2>
+      <ul>
+        <li><strong>Alcance:</strong> familia completa vs mantener Astrograph enfocado — ¿equipo y tiempo?</li>
+        <li><strong>Colisión Astro / astro.build</strong> — ¿rebrand parcial?</li>
+        <li><strong>Permisos Atlassian</strong> — complejidad de sync vs token personal.</li>
+        <li><strong>Rendimiento FTS+vectores</strong> — ¿cumple presupuesto bench en repos grandes?</li>
+        <li><strong>MCP HTTP</strong> — estándar en evolución; acoplamiento a SDK actual (@modelcontextprotocol/sdk 1.26).</li>
+        <li><strong>Explorador 3D</strong> — ROADMAP pide decisión; no es bloqueante para Server.</li>
+        <li><strong>Stateful dedup</strong> — DECISIONS rechaza hasta medir eval.</li>
+        <li><strong>Open core</strong> — ¿divide comunidad o habilita empresa?</li>
+        <li><strong>Xirp-like</strong> — ¿build vs depender del host?</li>
+      </ul>
+    </section>
+
+    <!-- §17 -->
+    <section id="proximos">
+      <h2>17. Próximos pasos inmediatos</h2>
+      <ol>
+        <li><span class="badge badge-hoy">Acción repo</span> Terminar ítems «Now» en ROADMAP (release 0.2.x, eval A/B).</li>
+        <li>Revisión de este documento por Chofito; registrar decisión de naming.</li>
+        <li>Abrir issues GitHub por entregable Fase 1 (FTS5, conector Markdown, storage interface) — un issue, una rama, un PR.</li>
+        <li>Prototipo mínimo conector Markdown sin romper flujo MCP actual.</li>
+        <li>Conversación interna (trabajo): requisitos SSO/ACL antes de comprometer Fase 3.</li>
+      </ol>
+
+      <div class="callout tip">
+        <strong>Cómo leer este documento</strong>
+        Busca las etiquetas <span class="badge badge-hoy">Hoy</span> y <span class="badge badge-prop">Propuesto</span>. Lo primero está anclado en <code>src/</code>, <code>SECURITY.md</code>, CI y ROADMAP a fecha de revisión del código en el repositorio Astrograph.
+      </div>
+    </section>
+
+    <footer style="margin-top:3rem;padding-top:1.5rem;border-top:1px solid var(--border);color:var(--text-muted);font-size:0.85rem;">
+      Documento generado como visión de producto para el repositorio Astrograph. No modifica el comportamiento del binario.
+      Diagramas: Mermaid 11 vía jsDelivr CDN. Abre este archivo directamente en el navegador o sirve <code>docs/vision/</code> estáticamente.
+    </footer>
+  </main>
+</div>
+</body>
+</html>
