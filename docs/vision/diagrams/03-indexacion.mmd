@@ -1,0 +1,11 @@
+sequenceDiagram
+  participant Conn as Conector
+  participant Ing as Indexador
+  participant Parse as Parser
+  participant Enl as Enlazador
+  participant DB as Storage
+  Conn->>Ing: items cambiados
+  Ing->>Parse: contenido
+  Parse->>Enl: chunks y refs crudas
+  Enl->>DB: simbolos y chunks
+  Note over Ing,DB: Codigo actual: pasos 1-4+link en un solo proceso Bun

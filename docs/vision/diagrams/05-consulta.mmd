@@ -1,0 +1,13 @@
+sequenceDiagram
+  participant Ag as Agente
+  participant MCP as Astro MCP
+  participant Core as Nucleo
+  participant ACL as ACL
+  participant DB as Storage
+  Ag->>MCP: tool call + JWT
+  MCP->>Core: ensureFresh / query
+  Core->>DB: FTS + grafo + opcional vector
+  DB->>ACL: filtrar chunks
+  ACL->>Core: resultados permitidos
+  Core->>MCP: texto con presupuesto tokens
+  MCP->>Ag: respuesta + footer

@@ -1,0 +1,14 @@
+flowchart TB
+  subgraph local [Modo local]
+    B1[binario astrograph / astro]
+    S1[(SQLite)]
+    B1 --> S1
+  end
+  subgraph server [Modo servidor]
+    LB[Ingress TLS]
+    APIg[API + MCP HTTP]
+    W[Workers indexacion]
+    P[(Postgres)]
+    LB --> APIg --> P
+    W --> P
+  end

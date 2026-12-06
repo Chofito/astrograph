@@ -1,0 +1,13 @@
+{
+  "name": "astrograph-vision-doc",
+  "private": true,
+  "description": "Build tooling for docs/vision/index.html (not runtime product code)",
+  "scripts": {
+    "build:diagrams": "./build-diagrams.sh",
+    "verify": "node verify-vision.mjs"
+  },
+  "devDependencies": {
+    "@mermaid-js/mermaid-cli": "11.4.0",
+    "playwright": "1.49.1"
+  }
+}

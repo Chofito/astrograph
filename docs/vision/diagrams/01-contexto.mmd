@@ -1,0 +1,30 @@
+flowchart TB
+  subgraph usuarios [Usuarios]
+    Dev[Desarrollador]
+    PO[Product Owner]
+    Agent[Agente IA]
+  end
+  subgraph astro_hoy [Astrograph hoy]
+    CLI[CLI astrograph]
+    MCPs[MCP stdio]
+    SQLite[(SQLite .astrograph)]
+    CodeRepo[(Repo TS/JS/PHP)]
+  end
+  subgraph astro_fut [Familia Astro propuesta]
+    Server[Astro Server]
+    PG[(Postgres + pgvector)]
+    Docs[Astro Documents]
+    Code[Astro Code]
+    MCPr[MCP HTTP/OAuth]
+  end
+  Dev --> CLI
+  Agent --> MCPs
+  MCPs --> SQLite
+  CodeRepo --> SQLite
+  Dev --> MCPr
+  PO --> MCPr
+  Agent --> MCPr
+  MCPr --> Server
+  Server --> PG
+  Code --> PG
+  Docs --> PG

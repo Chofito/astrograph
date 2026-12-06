@@ -1,0 +1,26 @@
+flowchart LR
+  subgraph core [Nucleo Astro propuesto]
+    Ing[Indexador]
+    Ret[Recuperacion hibrida]
+    ACLf[Filtro ACL]
+    Store[Abstraccion storage]
+  end
+  subgraph connectors [Conectores]
+    C1[Code TS/JS/PHP...]
+    C2[Markdown / PDF]
+    C3[Jira / Confluence]
+  end
+  subgraph iface [Interfaces]
+    MCP[MCP tools]
+    CLI2[CLI]
+    API[REST / GraphQL]
+  end
+  C1 --> Ing
+  C2 --> Ing
+  C3 --> Ing
+  Ing --> Store
+  Store --> Ret
+  Ret --> ACLf
+  ACLf --> MCP
+  ACLf --> CLI2
+  ACLf --> API
