@@ -41,7 +41,7 @@ export const symbols = { arrow: "→", bullet: "•" };
 type OptionConfig = Record<string, { type: "string" | "boolean"; short?: string; multiple?: boolean }>;
 
 export interface ParsedArgs {
-	values: Record<string, string | boolean | undefined>;
+	values: Record<string, string | boolean | (string | boolean)[] | undefined>;
 	positionals: string[];
 }
 
@@ -57,6 +57,13 @@ export function parseCommandArgs(args: string[], options: OptionConfig = {}): Pa
 export function stringValue(values: ParsedArgs["values"], name: string): string | undefined {
 	const value = values[name];
 	return typeof value === "string" ? value : undefined;
+}
+
+export function stringListValue(values: ParsedArgs["values"], name: string): string[] {
+	const value = values[name];
+	if (typeof value === "string") return [value];
+	if (Array.isArray(value)) return value.filter((v): v is string => typeof v === "string");
+	return [];
 }
 
 export function booleanValue(values: ParsedArgs["values"], name: string): boolean {

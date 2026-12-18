@@ -56,6 +56,10 @@ export interface SpecValidationSuccess {
 	file: string;
 	document: SpecDocument;
 	plannedChecks: PlannedCheck[];
+	sourceMap?: {
+		values: Map<string, SourceLocation>;
+		keys: Map<string, SourceLocation>;
+	};
 	diagnostics: [];
 }
 

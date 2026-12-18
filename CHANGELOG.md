@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Experimental change review: `astrograph spec review <spec-file> --base <ref>|--base-dir <dir>`
+  compares an explicit baseline against a proposed revision over declared operations, reusing
+  `affected`, operation bindings, and revision-specific observations to produce a local,
+  token-budgeted text report grouped by rule and operation without changing the checked-out branch
+  or posting results. Keeps changed or removed baseline expectations separately visible with
+  `file:line` sources even when the proposed suite passes, distinguishes planned work, broken or
+  removed bindings, new unmapped exported entries in declared scope, contradictions, stale/missing
+  evidence, and passing cases, lists affected unchanged callers and candidate tests with
+  `[inferred]` labels, surfaces removed baseline symbols and relevant docs/decisions, and avoids
+  drift warnings for private helper renames or untouched Markdown files.
 - Experimental evidence checks: `astrograph spec check <spec-file> [--evidence <file>] [--path <dir>]`
   compares approved spec examples against bounded observations supplied by an external test harness,
   keyed by `(rule, operation, case, specRevision, sourceRevision)`. Reports per-case and

@@ -10,7 +10,7 @@ src/
   mcp.ts              MCP server (stdio)
   tools.ts            the tool catalog shared by CLI and MCP
   format.ts           plain-text rendering of query results, fitted to token budgets
-  spec/               experimental rule specs, bindings & evidence: strict YAML subset, JSON Schema, semantic checks, symbol bindings, revision-specific observation checks
+  spec/               experimental rule specs, bindings, evidence & change review: strict YAML subset, JSON Schema, semantic checks, symbol bindings, observation checks, baseline-vs-proposed review
   core/
     project.ts        find/open a project, sync on demand
     scan.ts           which files to index (git ls-files, excludes, size cap)
@@ -33,6 +33,10 @@ observations keyed by `(rule, operation, case, specRevision, sourceRevision)`. S
 canonicalized spec JSON (`sha256:<hex>`). Source revisions use `git:<HEAD>` on a clean git tree,
 `git:<HEAD>+dirty:<16-hex>` when tracked/untracked files outside `.astrograph/` have uncommitted
 changes, or `tree:<sha256>` outside git — ensuring uncommitted edits invalidate prior observations.
+`astrograph spec review <spec-file>` compares an explicit baseline (`--base <ref>` read via
+`git show`/`git archive` into a temp dir, or `--base-dir <dir>`) against the proposed revision,
+reusing `Graph.affected`, `resolveBindings` and `evaluateEvidence` to emit a token-budgeted report
+grouped by rule and operation without changing the checked-out branch.
 
 ## Pipeline
 
