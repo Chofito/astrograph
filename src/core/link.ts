@@ -259,7 +259,17 @@ class Linker {
 			}
 			if (!binding && local === undefined && GLOBALS.has(receiver)) return external();
 		}
+		// `z.string().min()`, `expect(x).toBe()`: a chain that starts at a package or a global leaves the project.
+		const root = receiver.startsWith("?") ? receiver.slice(1) : receiver.split(".", 1)[0];
+		if (root && root !== "this" && root !== "super" && this.isExternalName(ref.file_id, root)) return external();
 		return BUILTIN_MEMBERS.has(name) ? external() : this.memberFallback(name);
+	}
+
+	/** A name bound to a package import, or an unshadowed runtime global. */
+	private isExternalName(fileId: number, name: string): boolean {
+		const binding = this.imports.get(fileId)?.get(name);
+		if (binding) return binding.resolved_file_id === null;
+		return GLOBALS.has(name) && !this.topLevel.get(fileId)?.has(name);
 	}
 
 	/** `Foo.bar()` on a class, or `foo.bar()` on a constant whose type is known (`const foo = new Foo()`). */
@@ -290,6 +300,8 @@ class Linker {
 		if (typeName.startsWith("()")) {
 			// `x = f()`: type x by f's declared return type, looked up in f's own file.
 			const fn = this.resolveTypeName(fileId, typeName.slice(2), depth + 1);
+			// A value returned by a package function (`const qc = useQueryClient()`) is the package's.
+			if (fn === "external") return "external";
 			const s = typeof fn === "number" ? this.symbols.get(fn) : undefined;
 			if (!s?.return_type || depth > 3) return undefined;
 			return this.resolveTypeName(s.file_id, s.return_type, depth + 1);
