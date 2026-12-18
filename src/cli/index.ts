@@ -6,6 +6,7 @@ import { serveMcp } from "../mcp";
 import { type Args, TOOLS, type Tool } from "../tools";
 import { runInstall } from "./install/command-install";
 import { runUninstall } from "./install/command-uninstall";
+import { runSpec } from "./spec";
 import { CliError, type CliRunResult, parseCommandArgs, stringValue, style } from "./util";
 
 const USAGE = `astrograph ${pkg.version} — local code graph for TypeScript, JavaScript and PHP
@@ -24,6 +25,9 @@ Agents
   serve --mcp             run the MCP server over stdio
   install                 register the MCP server and skill with Claude Code, Cursor, Codex, opencode
   uninstall               remove them again
+
+Spec (experimental)
+  spec validate <file>    validate a YAML rule spec and report planned cases (no index required)
 
 Run \`astrograph <command> --help\` for a command's options.`;
 
@@ -54,6 +58,8 @@ export async function main(argv: string[]): Promise<number> {
 				return emit(await runInstall(rest, { cwd: process.cwd() }));
 			case "uninstall":
 				return emit(await runUninstall(rest, { cwd: process.cwd() }));
+			case "spec":
+				return emit(runSpec(rest, { cwd: process.cwd() }));
 		}
 		const tool = TOOLS.find((t) => t.name === command);
 		if (!tool) throw new CliError(`unknown command "${command}"\n\n${USAGE}`);

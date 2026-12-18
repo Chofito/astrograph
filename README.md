@@ -15,10 +15,10 @@ an MCP server. Agents can start with signatures and request the source they need
 
 When an agent changes an operation, which decisions should it preserve? Which examples still
 pass? The [roadmap](ROADMAP.md) connects those questions to the code graph. The
-[first milestone](https://github.com/Chofito/astrograph/milestone/1) will try a rule written
-before implementation, a readable Markdown view and checks against actual behavior without
-annotations in application code. These features are planned. The commands below describe
-the current graph.
+[first milestone](https://github.com/Chofito/astrograph/milestone/1) starts with an experimental
+rule validator (`astrograph spec validate <file>`) that works before any source files exist.
+Markdown rendering, operation bindings and evidence checks are planned. The graph commands below
+describe the current code index.
 
 ## Install
 
@@ -63,6 +63,7 @@ id from previous output (`#123`). Run `astrograph <command> --help` for each com
 | `uninit [dir]` | Delete the index |
 | `serve --mcp` | Run the MCP server over stdio (what agent hosts launch) |
 | `install` / `uninstall` | Add or remove Astrograph from Claude Code, Cursor, Codex and opencode |
+| `spec validate <file>` | Validate an experimental YAML rule spec (no source or index required) |
 
 ### MCP
 
@@ -121,6 +122,87 @@ What it does **not** do: full type inference. A call on a value whose type is ne
 (`const repo = makeRepo()` where `makeRepo` has no return type) is matched by method name only
 when that name is unique in the project (tagged `inferred`), otherwise reported as `ambiguous`.
 `astrograph status` shows how much of the project resolved.
+
+## Specs (experimental)
+
+You can validate a rule and its boundary examples in an empty project before writing any source
+files or creating an index:
+
+```bash
+astrograph spec validate rooms-turnover.yaml
+```
+
+`spec validate` reads only the supplied file, needs no `.astrograph/` index or network access, and
+never writes to disk. On a valid document it exits `0` and lists the planned cases with explicit
+**no implementation evidence** status. On failure it exits `1` and writes `file:line:col`
+diagnostics to stderr.
+
+Minimal example (`test/fixtures/spec/rooms-turnover.yaml`):
+
+```yaml
+version: 1
+
+operations:
+  - id: rooms.create
+    title: Create a room booking
+  - id: rooms.reschedule
+    title: Reschedule a room booking
+
+rules:
+  - id: rooms.turnover
+    title: Minimum 15-minute room turnover
+    rationale: |
+      Rooms need at least 15 minutes between consecutive reservations so staff
+      can reset the space. Rejecting a shorter gap must leave the calendar unchanged.
+    operations:
+      - rooms.create
+      - rooms.reschedule
+    examples:
+      - name: 14 minutes between bookings is rejected
+        input:
+          gapMinutes: 14
+        expected:
+          allowed: false
+          calendarChanged: false
+      - name: exactly 15 minutes between bookings is allowed
+        input:
+          gapMinutes: 15
+        expected:
+          allowed: true
+          calendarChanged: true
+      - name: 16 minutes between bookings is allowed
+        input:
+          gapMinutes: 16
+        expected:
+          allowed: true
+          calendarChanged: true
+```
+
+**Experimental v1 schema.** Validated with JSON Schema (Draft 2020-12) followed by a separate
+semantic pass:
+
+- Top-level fields: `version` (`1`), `operations` (non-empty list of `{ id, title, description? }`),
+  and `rules` (non-empty list of `{ id, title, rationale, operations, examples }`).
+- Each example has a human-readable `name` (preserved verbatim, unique per rule), optional
+  `operation` (defaults to all operations listed on the rule), `input`, and `expected` (any
+  JSON-compatible value).
+- Stable IDs (`operations[].id`, `rules[].id`) use lowercase alphanumeric segments separated by
+  `.`, `-` or `_` (for example `rooms.turnover`).
+- Authored specs reject unknown fields, runtime/verification fields (`verified`, `status`,
+  `evidence`, `observed`, `result`, …) and unsupported expression or command fields (`expr`,
+  `expression`, `cel`, `when`, `command`, …). A user cannot declare a rule verified.
+- Semantic checks reject duplicate operation IDs, duplicate rule IDs, duplicate example names,
+  unknown or unlisted operations, and conflicting expectations for identical inputs (distinguishing
+  numbers like `14` from strings like `"14"` while normalizing object key order).
+
+**Supported YAML subset (JSON-compatible only).** Single YAML 1.2 document with unique string keys,
+objects, arrays, strings (plain, quoted, or `|`/`>` blocks), base-10 JSON numbers, and lowercase
+`true`, `false`, `null`. The parser rejects YAML anchors/aliases (`&`/`*`), custom or explicit tags
+(`!custom`, `!!str`), merge keys (`<<`), multi-document streams (`---`), non-string mapping keys,
+and implicit non-JSON values (`yes`/`no`/`on`/`off`/`y`/`n`, `True`/`False`, `~`, empty/implicit
+nulls, unquoted ISO dates/timestamps, `.inf`/`.nan`, hex/octal/leading-zero/underscored/sexagesimal
+numbers). Quote strings explicitly when you mean literal text such as `"14"`, `"yes"` or
+`"2026-12-18"`.
 
 ## How it works
 
