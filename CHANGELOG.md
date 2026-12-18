@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New `affected <files...>` CLI command and `astrograph_affected` MCP tool: given one or more
+  changed files, returns a bounded summary and paginated list of deduplicated dependents, named
+  candidate tests, inferred paths, shared setup hooks/file setup, and dynamic/unsupported test
+  fallbacks with source locations and match reasons. Missing/deleted paths and empty static paths
+  are surfaced explicitly and never imply safe test omission.
 - JS/TS (`bun:test`): statically named `describe` suites, `test`/`it` cases and lifecycle hooks
   (`beforeAll`, `beforeEach`, `afterAll`, `afterEach`) now appear in `outline`, `callers`,
   `impact` and `search --kind test|suite|hook` with suite-qualified names (`suite > case`) and

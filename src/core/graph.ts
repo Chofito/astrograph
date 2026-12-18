@@ -110,6 +110,66 @@ export interface TestImpact {
 	}[];
 }
 
+export interface AffectedDependent {
+	symbol: SymbolInfo;
+	depth: number;
+	resolution: Resolution;
+	via: SymbolInfo;
+	seed: SymbolInfo;
+	line: number;
+}
+
+export interface AffectedTest {
+	test: SymbolInfo;
+	suitePath: string[];
+	depth: number;
+	resolution: Resolution;
+	via: SymbolInfo;
+	seed: SymbolInfo;
+	line: number;
+}
+
+export interface AffectedSetup {
+	hook: SymbolInfo | null;
+	path: string;
+	line: number;
+	scope: "file" | "suite";
+	suite: SymbolInfo | null;
+	depth: number;
+	resolution: Resolution;
+	via: SymbolInfo;
+	seed: SymbolInfo;
+	candidateTests: SymbolInfo[];
+}
+
+export interface AffectedFallback {
+	fallback: TestFallbackInfo;
+	line: number;
+	depth: number;
+	resolution: Resolution;
+	via: SymbolInfo;
+	seed: SymbolInfo;
+}
+
+export interface AffectedResult {
+	/** Deduplicated indexed files analyzed. */
+	files: string[];
+	/** Input paths not found in the index (missing, deleted, or excluded). */
+	missing: string[];
+	/** Non-test symbols reached via exact references. */
+	dependents: AffectedDependent[];
+	/** Non-test symbols reached via at least one inferred edge. */
+	inferredDependents: AffectedDependent[];
+	/** Statically named tests reached via exact references. */
+	tests: AffectedTest[];
+	/** Statically named tests reached via at least one inferred edge. */
+	inferredTests: AffectedTest[];
+	/** Shared setup hooks, suite bodies, or bare file-level setup in test files. */
+	sharedSetup: AffectedSetup[];
+	/** References inside dynamically named tests or unsupported runners. */
+	fallbacks: AffectedFallback[];
+}
+
 export interface Status {
 	root: string;
 	files: number;
@@ -657,6 +717,272 @@ export class Graph {
 	}
 
 	/**
+	 * File-based reverse impact across one or more changed files.
+	 * Deduplicates inputs and results, separates exact references, inferred paths,
+	 * shared setup and unsupported/dynamic fallbacks, and reports missing paths explicitly.
+	 */
+	affected(inputFiles: string[], opts: { depth?: number } = {}): AffectedResult {
+		const depth = Math.max(1, opts.depth ?? 3);
+		const resolvedFiles: string[] = [];
+		const resolvedSet = new Set<string>();
+		const missing: string[] = [];
+		const seenInputs = new Set<string>();
+
+		for (const raw of inputFiles) {
+			const norm = normalizeInputPath(raw);
+			if (!norm || seenInputs.has(norm)) continue;
+			seenInputs.add(norm);
+			const matched = this.matchFiles(norm);
+			if (matched.length === 0) {
+				missing.push(norm);
+				continue;
+			}
+			for (const f of matched) {
+				if (resolvedSet.has(f.path)) continue;
+				resolvedSet.add(f.path);
+				resolvedFiles.push(f.path);
+			}
+		}
+
+		const empty: AffectedResult = {
+			files: resolvedFiles,
+			missing,
+			dependents: [],
+			inferredDependents: [],
+			tests: [],
+			inferredTests: [],
+			sharedSetup: [],
+			fallbacks: [],
+		};
+		if (resolvedFiles.length === 0) return empty;
+
+		const TEST_KINDS = new Set(["suite", "test", "hook"]);
+		const fileSymCache = new Map<string, { list: SymbolInfo[]; byId: Map<number, SymbolInfo> }>();
+		const fileFbCache = new Map<string, TestFallbackInfo[]>();
+		const getFileSyms = (filePath: string) => {
+			let entry = fileSymCache.get(filePath);
+			if (!entry) {
+				const list = this.fileSymbols(filePath);
+				entry = { list, byId: new Map(list.map((s) => [s.id, s])) };
+				fileSymCache.set(filePath, entry);
+			}
+			return entry;
+		};
+		const getFileFallbacks = (filePath: string) => {
+			let list = fileFbCache.get(filePath);
+			if (!list) {
+				list = this.testFallbacks(filePath);
+				fileFbCache.set(filePath, list);
+			}
+			return list;
+		};
+
+		interface FrontierInfo {
+			symbol: SymbolInfo;
+			seed: SymbolInfo;
+			resolution: Resolution;
+		}
+		const seen = new Set<number>();
+		let frontier = new Map<number, FrontierInfo>();
+		for (const filePath of resolvedFiles) {
+			for (const sym of getFileSyms(filePath).list) {
+				if (TEST_KINDS.has(sym.kind)) continue;
+				seen.add(sym.id);
+				frontier.set(sym.id, { symbol: sym, seed: sym, resolution: "exact" });
+			}
+		}
+
+		const depsMap = new Map<number, AffectedDependent>();
+		const testsMap = new Map<number, AffectedTest>();
+		const setupMap = new Map<string, AffectedSetup>();
+		const fallbackMap = new Map<number, AffectedFallback>();
+
+		const shouldReplace = (
+			prev: { depth: number; resolution: Resolution } | undefined,
+			level: number,
+			res: Resolution,
+		) => !prev || (prev.depth === level && prev.resolution !== "exact" && res === "exact");
+
+		for (let level = 1; level <= depth && frontier.size > 0; level++) {
+			const frontierIds = [...frontier.keys()];
+			const rows: { refPath: string; fromId: number | null; targetId: number; line: number; resolution: Resolution }[] =
+				[];
+			for (const chunk of chunks(frontierIds, 500)) {
+				rows.push(
+					...this.db
+						.query<
+							{ refPath: string; fromId: number | null; targetId: number; line: number; resolution: Resolution },
+							number[]
+						>(
+							`SELECT f.path AS refPath, r.from_id AS fromId, r.target_id AS targetId, r.line, r.resolution
+							 FROM refs r
+							 JOIN files f ON f.id = r.file_id
+							 WHERE r.target_id IN (${chunk.map(() => "?").join(",")})`,
+						)
+						.all(...chunk),
+				);
+			}
+
+			const fromIds = [...new Set(rows.map((r) => r.fromId).filter((id): id is number => id !== null))];
+			const fromSyms = new Map(this.byIds(fromIds).map((s) => [s.id, s]));
+			const next = new Map<number, FrontierInfo>();
+
+			for (const row of rows) {
+				const targetInfo = frontier.get(row.targetId);
+				if (!targetInfo) continue;
+				const res = combineResolution(targetInfo.resolution, row.resolution);
+				const fromSym = row.fromId !== null ? fromSyms.get(row.fromId) : undefined;
+
+				if (!fromSym || fromSym.kind === "suite") {
+					const fb = innermostFallback(getFileFallbacks(row.refPath), row.line);
+					if (fb) {
+						if (shouldReplace(fallbackMap.get(fb.id), level, res)) {
+							fallbackMap.set(fb.id, {
+								fallback: fb,
+								line: row.line,
+								depth: level,
+								resolution: res,
+								via: targetInfo.symbol,
+								seed: targetInfo.seed,
+							});
+						}
+						continue;
+					}
+					if (!fromSym) {
+						const { list } = getFileSyms(row.refPath);
+						const candidateTests = list.filter((s) => s.kind === "test");
+						if (candidateTests.length > 0) {
+							const key = `file:${row.refPath}:${row.line}`;
+							if (shouldReplace(setupMap.get(key), level, res)) {
+								setupMap.set(key, {
+									hook: null,
+									path: row.refPath,
+									line: row.line,
+									scope: "file",
+									suite: null,
+									depth: level,
+									resolution: res,
+									via: targetInfo.symbol,
+									seed: targetInfo.seed,
+									candidateTests,
+								});
+							}
+						}
+						continue;
+					}
+				}
+
+				if (fromSym.kind === "test") {
+					if (shouldReplace(testsMap.get(fromSym.id), level, res)) {
+						const { byId } = getFileSyms(fromSym.path);
+						testsMap.set(fromSym.id, {
+							test: fromSym,
+							suitePath: ancestorSuites(fromSym, byId).map((s) => s.name),
+							depth: level,
+							resolution: res,
+							via: targetInfo.symbol,
+							seed: targetInfo.seed,
+							line: row.line,
+						});
+					}
+					continue;
+				}
+
+				if (fromSym.kind === "hook" || fromSym.kind === "suite") {
+					const key = `sym:${fromSym.id}`;
+					if (shouldReplace(setupMap.get(key), level, res)) {
+						const { list, byId } = getFileSyms(fromSym.path);
+						const suite =
+							fromSym.kind === "suite"
+								? fromSym
+								: fromSym.parentId !== null
+									? (byId.get(fromSym.parentId) ?? null)
+									: null;
+						const scope = suite ? "suite" : "file";
+						const candidateTests = list.filter(
+							(s) => s.kind === "test" && (suite === null || ancestorSuites(s, byId).some((a) => a.id === suite.id)),
+						);
+						setupMap.set(key, {
+							hook: fromSym,
+							path: fromSym.path,
+							line: fromSym.startLine,
+							scope,
+							suite,
+							depth: level,
+							resolution: res,
+							via: targetInfo.symbol,
+							seed: targetInfo.seed,
+							candidateTests,
+						});
+					}
+					continue;
+				}
+
+				if (!seen.has(fromSym.id)) {
+					seen.add(fromSym.id);
+					depsMap.set(fromSym.id, {
+						symbol: fromSym,
+						depth: level,
+						resolution: res,
+						via: targetInfo.symbol,
+						seed: targetInfo.seed,
+						line: row.line,
+					});
+					next.set(fromSym.id, { symbol: fromSym, seed: targetInfo.seed, resolution: res });
+				} else if (next.has(fromSym.id) && next.get(fromSym.id)?.resolution !== "exact" && res === "exact") {
+					depsMap.set(fromSym.id, {
+						symbol: fromSym,
+						depth: level,
+						resolution: "exact",
+						via: targetInfo.symbol,
+						seed: targetInfo.seed,
+						line: row.line,
+					});
+					next.set(fromSym.id, { symbol: fromSym, seed: targetInfo.seed, resolution: "exact" });
+				}
+			}
+
+			frontier = next;
+		}
+
+		const byLocation = (
+			a: { depth: number; path: string; line: number },
+			b: { depth: number; path: string; line: number },
+		) => a.depth - b.depth || a.path.localeCompare(b.path) || a.line - b.line;
+
+		const allDeps = [...depsMap.values()].sort((a, b) =>
+			byLocation(
+				{ depth: a.depth, path: a.symbol.path, line: a.symbol.startLine },
+				{ depth: b.depth, path: b.symbol.path, line: b.symbol.startLine },
+			),
+		);
+		const allTests = [...testsMap.values()].sort((a, b) =>
+			byLocation(
+				{ depth: a.depth, path: a.test.path, line: a.test.startLine },
+				{ depth: b.depth, path: b.test.path, line: b.test.startLine },
+			),
+		);
+
+		return {
+			files: resolvedFiles,
+			missing,
+			dependents: allDeps.filter((d) => d.resolution === "exact"),
+			inferredDependents: allDeps.filter((d) => d.resolution !== "exact"),
+			tests: allTests.filter((t) => t.resolution === "exact"),
+			inferredTests: allTests.filter((t) => t.resolution !== "exact"),
+			sharedSetup: [...setupMap.values()].sort((a, b) =>
+				byLocation({ depth: a.depth, path: a.path, line: a.line }, { depth: b.depth, path: b.path, line: b.line }),
+			),
+			fallbacks: [...fallbackMap.values()].sort((a, b) =>
+				byLocation(
+					{ depth: a.depth, path: a.fallback.path, line: a.fallback.startLine },
+					{ depth: b.depth, path: b.fallback.path, line: b.fallback.startLine },
+				),
+			),
+		};
+	}
+
+	/**
 	 * Files a user-supplied path refers to: an exact path, a unique path suffix
 	 * (`repo.ts`), or every file under a directory.
 	 */
@@ -851,6 +1177,10 @@ function innermostFallback(fallbacks: TestFallbackInfo[], line: number): TestFal
 		if (!best || fb.endLine - fb.startLine < best.endLine - best.startLine) best = fb;
 	}
 	return best;
+}
+
+function normalizeInputPath(raw: string): string {
+	return raw.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
 }
 
 function combineResolution(a: Resolution, b: Resolution): Resolution {

@@ -26,6 +26,7 @@ directory) and re-sync changed files before answering. Options accept `--kebab-c
 | `callers <symbol>` | `--limit`, `--offset` | Code that calls, instantiates, extends, renders or (JS/TS) types with or reads the symbol, by file. |
 | `callees <symbol>` | `--limit`, `--offset`, `--include-external` | What the symbol (or a class's members) calls. |
 | `impact <symbol>` | `--depth`, `--limit`, `--offset` | Everything that transitively depends on the symbol. |
+| `affected <files...>` | `--depth`, `--limit`, `--offset` | Deduplicated dependents, candidate tests, shared setup and fallbacks for changed files. |
 | `trace <from> <to>` | `--max-depth` | The shortest call path between two symbols. |
 | `explore <terms…>` | `--max-files` | Source blocks for every matching symbol, grouped by file. |
 | `files [dir]` | `--pattern`, `--format tree\|flat\|grouped`, `--max-depth` | Indexed files with symbol counts and parse errors. |

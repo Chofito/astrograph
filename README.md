@@ -44,6 +44,7 @@ astrograph search Cart
 astrograph callers CartService.addItem
 astrograph callees CheckoutController
 astrograph impact "App\Models\Order::total"       # transitive dependents, before you edit
+astrograph affected src/checkout/cart.ts src/lib/format.ts # dependents, candidate tests, shared setup & fallbacks
 astrograph trace CheckoutPage PaymentGateway.charge
 astrograph outline src/checkout/cart.ts          # signatures + line ranges, no bodies
 astrograph node OrderRepository --include-code
@@ -74,8 +75,8 @@ id from previous output (`#123`). Run `astrograph <command> --help` for each com
 ```
 
 Tools: `astrograph_context`, `astrograph_outline`, `astrograph_search`, `astrograph_node`,
-`astrograph_callers`, `astrograph_callees`, `astrograph_impact`, `astrograph_trace`,
-`astrograph_explore`, `astrograph_files`, `astrograph_status`. They are the same operations as the
+`astrograph_callers`, `astrograph_callees`, `astrograph_impact`, `astrograph_affected`,
+`astrograph_trace`, `astrograph_explore`, `astrograph_files`, `astrograph_status`. They are the same operations as the
 CLI commands. The server re-syncs changed files before answering, so there is no daemon or watcher
 to run.
 

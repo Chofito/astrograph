@@ -1,6 +1,11 @@
 export type { Config } from "./config";
 export { INDEX_DIR, loadConfig } from "./config";
 export type {
+	AffectedDependent,
+	AffectedFallback,
+	AffectedResult,
+	AffectedSetup,
+	AffectedTest,
 	ContextEntry,
 	Edge,
 	ExploreFile,
