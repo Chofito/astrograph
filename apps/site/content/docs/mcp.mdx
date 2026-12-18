@@ -45,6 +45,14 @@ launched it in. Before each call the server re-syncs changed files, so results a
 working tree. Each answer ends with a one-line banner with its approximate token cost, the index size and the
 last sync. Answers never cut silently: a cut list or code block says what is missing and how to get it.
 
+## When grep is better
+
+Astrograph answers questions about structure: how something works, who calls it, what a change
+affects. For literal text (messages, string contents, comments, CSS classes, config keys) and for
+domain concepts that appear only in strings or comments, plain text search is faster. The skill
+and the server instructions tell agents this, and to switch to grep when `search` or `context`
+returns nothing relevant.
+
 ## Reading results
 
 References are `exact` unless tagged. `[inferred]` means the receiver's type was not known and
