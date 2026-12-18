@@ -72,7 +72,10 @@ function inputSchema(tool: Tool) {
 	const properties: Record<string, unknown> = {};
 	const required: string[] = [];
 	for (const [key, param] of Object.entries(tool.params)) {
-		properties[key] = { type: param.type, description: param.description, ...(param.enum ? { enum: param.enum } : {}) };
+		properties[key] =
+			param.type === "string[]"
+				? { type: "array", items: { type: "string" }, description: param.description }
+				: { type: param.type, description: param.description, ...(param.enum ? { enum: param.enum } : {}) };
 		if (param.required) required.push(key);
 	}
 	properties.projectPath = {
@@ -88,6 +91,18 @@ function parseArgs(tool: Tool, raw: Record<string, unknown>): Args {
 		let value = raw[key];
 		if (value === undefined || value === null || value === "") {
 			if (param.required) throw new Error(`Missing required argument: ${key}`);
+			continue;
+		}
+		if (param.type === "string[]") {
+			const items = Array.isArray(value)
+				? value.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+				: typeof value === "string"
+					? value.split(/\s+/).filter(Boolean)
+					: null;
+			if (!items || (param.required && items.length === 0)) {
+				throw new Error(`Argument ${key} must be a non-empty string[]`);
+			}
+			args[key] = items;
 			continue;
 		}
 		if (param.type === "number" && typeof value === "string") value = Number(value);

@@ -1,5 +1,6 @@
 import type { Graph, Lookup, SymbolInfo } from "./core";
 import {
+	formatAffected,
 	formatCallees,
 	formatCallers,
 	formatContext,
@@ -16,15 +17,15 @@ import {
 } from "./format";
 
 export interface Param {
-	type: "string" | "number" | "boolean";
+	type: "string" | "number" | "boolean" | "string[]";
 	description: string;
 	required?: boolean;
 	enum?: string[];
-	/** CLI: filled from positional arguments ("rest" joins all remaining words). */
+	/** CLI: filled from positional arguments ("rest" joins all remaining words, or keeps an array for string[]). */
 	positional?: true | "rest";
 }
 
-export type Args = Record<string, string | number | boolean | undefined>;
+export type Args = Record<string, string | number | boolean | string[] | undefined>;
 
 export interface Tool {
 	/** CLI command name; the MCP tool is `astrograph_<name>`. */
@@ -246,6 +247,31 @@ export const TOOLS: Tool[] = [
 			withSymbol(graph, String(a.symbol), (lookup) =>
 				formatImpact(lookup, graph.impact(lookup.symbol, num(a.depth, 2)), page(a, 100), num(a.maxTokens, 2500)),
 			),
+	},
+	{
+		name: "affected",
+		title: "Astrograph Affected",
+		description:
+			"Before review: deduplicated dependents, candidate tests, shared setup and fallbacks affected by changed files. Static reachability only; never implies safe test omission.",
+		params: {
+			files: {
+				type: "string[]",
+				description: "Changed file paths (one or more).",
+				required: true,
+				positional: "rest",
+			},
+			depth: { type: "number", description: "Reverse traversal depth. Default 3." },
+			...paging(100),
+			maxTokens: budget(2500),
+		},
+		run: (graph, a) => {
+			const files = Array.isArray(a.files)
+				? a.files
+				: a.files !== undefined
+					? String(a.files).split(/\s+/).filter(Boolean)
+					: [];
+			return formatAffected(graph.affected(files, { depth: num(a.depth, 3) }), page(a, 100), num(a.maxTokens, 2500));
+		},
 	},
 	{
 		name: "trace",

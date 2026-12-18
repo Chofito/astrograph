@@ -89,9 +89,19 @@ const FILES: Record<string, string> = {
 		export function chargeCard() {}
 		export function refundCard() {}
 		export function auditLedger() {}
+		export function settlePayment() {}
 		export function dynamicTarget() {}
 		export function nestedDynamicTarget() {}
-		export function vitestTarget() {}`,
+		export function vitestTarget() {}
+		export class BillingGateway {
+			uniqueGatewayCharge() { return true; }
+		}`,
+	"src/billing-consumer.ts": `
+		import { settlePayment } from "./billing";
+		export function checkout() { return settlePayment(); }
+		export function untypedCheckout(gateway: any) { return gateway.uniqueGatewayCharge(); }`,
+	"src/isolated.ts": `
+		export function isolatedHelper() { return 42; }`,
 	"test/billing.test.ts": `
 		import { beforeAll, describe, it, test } from "bun:test";
 		import {
@@ -515,5 +525,87 @@ describe("named tests, shared setup and fallbacks", () => {
 		} finally {
 			rmSync(tempRoot, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("affected", () => {
+	test("deduplicates inputs and separates direct, transitive, inferred, shared setup and fallbacks", () => {
+		const res = project.graph.affected(["src/billing.ts", "./src/billing.ts", "src/lib/format.ts"]);
+		expect(res.files).toEqual(["src/billing.ts", "src/lib/format.ts"]);
+		expect(res.missing).toEqual([]);
+
+		// Direct and transitive exact dependents (deduplicated across files)
+		expect(res.dependents.map((d) => `${d.symbol.qualifiedName}@${d.depth}`)).toContain("checkout@1");
+		expect(res.dependents.map((d) => `${d.symbol.qualifiedName}@${d.depth}`)).toContain("BaseRepo.log@1");
+		expect(res.dependents.map((d) => `${d.symbol.qualifiedName}@${d.depth}`)).toContain("UserRepo.find@2");
+		expect(res.dependents.map((d) => `${d.symbol.qualifiedName}@${d.depth}`)).toContain("Profile@3");
+		expect(res.dependents.map((d) => `${d.symbol.qualifiedName}@${d.depth}`)).toContain("runAudit@1");
+
+		// Inferred path stays separated from exact dependents
+		expect(res.inferredDependents.map((d) => d.symbol.qualifiedName)).toEqual(["untypedCheckout"]);
+		expect(res.dependents.map((d) => d.symbol.qualifiedName)).not.toContain("untypedCheckout");
+
+		// Named candidate tests (direct and transitive via helper)
+		expect(res.tests.map((t) => `${t.test.qualifiedName}@${t.depth}`)).toEqual([
+			"billing > charge > handles edge@1",
+			"billing > refund > handles edge@1",
+			"billing > refund > audits via helper@2",
+		]);
+
+		// Shared setup (top-level + file beforeAll + suite beforeAll) stays separate from direct tests
+		expect(res.sharedSetup.map((s) => `${s.hook?.qualifiedName ?? "<file>"}:${s.scope}`)).toEqual([
+			"<file>:file",
+			"beforeAll:file",
+			"billing > beforeAll:suite",
+		]);
+
+		// Dynamic-name and unsupported-runner fallbacks stay separate
+		expect(res.fallbacks.map((f) => `${f.fallback.reason}:${f.fallback.runner}:${f.fallback.kind}`)).toEqual([
+			"dynamic-name:bun:test:test",
+			"dynamic-name:bun:test:test",
+			"unsupported-runner:vitest:hook",
+			"unsupported-runner:vitest:test",
+		]);
+
+		// Unrelated file is not pulled in
+		expect(res.dependents.some((d) => d.symbol.path === "src/isolated.ts")).toBe(false);
+	});
+
+	test("missing paths and files with no static callers never imply safe test omission", () => {
+		const missingOnly = run("affected", { files: ["src/does-not-exist.ts"] });
+		expect(missingOnly).toContain("missing/unindexed (1): src/does-not-exist.ts");
+		expect(missingOnly).toContain("never imply safe test omission");
+
+		const unrelated = run("affected", { files: ["src/isolated.ts"] });
+		expect(unrelated).toContain("Affected by 1 indexed file(s) (src/isolated.ts):");
+		expect(unrelated).toContain("No static path does not imply tests can be skipped");
+
+		const mixed = run("affected", { files: ["src/billing.ts", "src/deleted.ts"] });
+		expect(mixed).toContain("missing/unindexed (1): src/deleted.ts");
+		expect(mixed).toContain("Candidate tests (exact):");
+		expect(mixed).toContain("Shared setup (uncertain — execution not asserted):");
+		expect(mixed).toContain("Unsupported / dynamic test fallbacks:");
+		expect(mixed).toContain("Inferred paths [inferred]:");
+	});
+
+	test("tight budget keeps summary bounded and exposes offset continuation", () => {
+		const first = run("affected", { files: ["src/billing.ts", "src/lib/format.ts"], maxTokens: 160 });
+		expect(estimateTokens(first)).toBeLessThan(160 * 1.5);
+		expect(first).toContain("Affected by 2 indexed file(s)");
+		expect(first).toMatch(
+			/… \d+ more \(showing 1–\d+ of \d+\); budget reached; raise maxTokens or continue with offset=(\d+)/,
+		);
+
+		const match = /continue with offset=(\d+)/.exec(first);
+		const nextOffset = Number(match?.[1] ?? 0);
+		expect(nextOffset).toBeGreaterThan(0);
+
+		const second = run("affected", {
+			files: ["src/billing.ts", "src/lib/format.ts"],
+			offset: nextOffset,
+			limit: 3,
+			maxTokens: 500,
+		});
+		expect(second).toContain(`showing ${nextOffset + 1}–`);
 	});
 });

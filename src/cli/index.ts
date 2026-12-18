@@ -173,6 +173,10 @@ function parseToolArgs(tool: Tool, argv: string[]): { args: Args; path?: string 
 			const n = Number(value);
 			if (!Number.isFinite(n)) throw new CliError(`--${rawFlag} must be a number`);
 			args[key] = n;
+		} else if (param.type === "string[]") {
+			const list = Array.isArray(args[key]) ? (args[key] as string[]) : [];
+			list.push(value);
+			args[key] = list;
 		} else {
 			if (param.enum && !param.enum.includes(value)) {
 				throw new CliError(`--${rawFlag} must be one of: ${param.enum.join(", ")}`);
@@ -183,7 +187,9 @@ function parseToolArgs(tool: Tool, argv: string[]): { args: Args; path?: string 
 	for (const [key, param] of Object.entries(tool.params)) {
 		if (!param.positional || args[key] !== undefined) continue;
 		if (param.positional === "rest") {
-			if (positionals.length > 0) args[key] = positionals.splice(0).join(" ");
+			if (positionals.length > 0) {
+				args[key] = param.type === "string[]" ? positionals.splice(0) : positionals.splice(0).join(" ");
+			}
 		} else if (positionals.length > 0) {
 			args[key] = positionals.shift();
 		}
@@ -198,7 +204,10 @@ function parseToolArgs(tool: Tool, argv: string[]): { args: Args; path?: string 
 function usageLine(tool: Tool): string {
 	const positionals = Object.entries(tool.params)
 		.filter(([, p]) => p.positional)
-		.map(([key, p]) => (p.required ? `<${kebab(key)}>` : `[${kebab(key)}]`));
+		.map(([key, p]) => {
+			const label = p.type === "string[]" ? `${kebab(key)}...` : kebab(key);
+			return p.required ? `<${label}>` : `[${label}]`;
+		});
 	return [tool.name, ...positionals].join(" ");
 }
 
