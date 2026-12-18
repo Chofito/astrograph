@@ -1,0 +1,19 @@
+version: 1
+
+operations:
+  - id: rooms.create
+    title: Create a room booking
+
+rules:
+  - id: rooms.turnover
+    title: Minimum 15-minute room turnover
+    rationale: Reject gaps shorter than 15 minutes.
+    operations:
+      - rooms.create
+    examples:
+      - name: 14 minutes between bookings is rejected
+        input:
+          gapMinutes: 14
+          gapMinutes: 15
+        expected:
+          allowed: false

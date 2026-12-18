@@ -47,6 +47,16 @@ from earlier output (`#123`).
 | `astrograph install` | Register the MCP server and skill. `--target`, `--location global\|local`, `--yes`, `--print-config <target>`. |
 | `astrograph uninstall` | Remove them again. |
 
+## Spec (experimental)
+
+| Command | What it does |
+|---|---|
+| `astrograph spec validate <file>` | Validate a v1 YAML rule spec (JSON-compatible subset) and list planned cases with no implementation evidence. |
+
+`spec validate` requires no source files, `.astrograph/` index or network access, and never writes
+to disk. It exits `0` on a valid document and `1` with `file:line:col` diagnostics on stderr when
+YAML subset, JSON Schema, or semantic checks fail.
+
 ## Configuration
 
 `.astrograph/config.json` is optional:

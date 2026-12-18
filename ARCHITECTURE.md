@@ -6,10 +6,11 @@ implementation. The [roadmap](ROADMAP.md) describes planned spec and evidence wo
 ```
 src/
   bin.ts              entry point
-  cli/                argument parsing; install/ writes agent-host configs
+  cli/                argument parsing; spec.ts (spec CLI); install/ writes agent-host configs
   mcp.ts              MCP server (stdio)
   tools.ts            the tool catalog shared by CLI and MCP
   format.ts           plain-text rendering of query results, fitted to token budgets
+  spec/               experimental rule specs: strict YAML subset, JSON Schema, semantic checks
   core/
     project.ts        find/open a project, sync on demand
     scan.ts           which files to index (git ls-files, excludes, size cap)
@@ -21,6 +22,9 @@ src/
     graph.ts          read-only queries
     db.ts             schema
 ```
+
+`astrograph spec validate <file>` runs directly on `src/spec/` without opening or creating
+`.astrograph/`.
 
 ## Pipeline
 

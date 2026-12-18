@@ -1,0 +1,36 @@
+version: 1
+
+operations:
+  - id: rooms.create
+    title: Create a room booking
+  - id: rooms.reschedule
+    title: Reschedule a room booking
+
+rules:
+  - id: rooms.turnover
+    title: Minimum 15-minute room turnover
+    rationale: |
+      Rooms need at least 15 minutes between consecutive reservations so staff
+      can reset the space. Rejecting a shorter gap must leave the calendar unchanged.
+    operations:
+      - rooms.create
+      - rooms.reschedule
+    examples:
+      - name: 14 minutes between bookings is rejected
+        input:
+          gapMinutes: 14
+        expected:
+          allowed: false
+          calendarChanged: false
+      - name: exactly 15 minutes between bookings is allowed
+        input:
+          gapMinutes: 15
+        expected:
+          allowed: true
+          calendarChanged: true
+      - name: 16 minutes between bookings is allowed
+        input:
+          gapMinutes: 16
+        expected:
+          allowed: true
+          calendarChanged: true

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Experimental spec validation: `astrograph spec validate <file>` validates a versioned YAML rule
+  spec (JSON-compatible subset) with JSON Schema (Draft 2020-12) and a separate semantic pass
+  without requiring source files, an index, or network access. Reports planned cases with no
+  implementation evidence and rejects duplicate keys/IDs, unknown operations, conflicting
+  expectations, runtime/verification fields, expression/command fields, YAML aliases, custom tags,
+  and implicit non-JSON values with file/line/column diagnostics.
 - JS/TS: barrels that import a name and export it on its own line (`import { User } from
   "./user"; export { User }`) now resolve. References through them used to stay unresolved. The
   index is rebuilt on first use.
