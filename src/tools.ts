@@ -35,7 +35,21 @@ export interface Tool {
 	run(graph: Graph, args: Args): string;
 }
 
-const KINDS = ["class", "interface", "trait", "enum", "type", "function", "method", "property", "constant", "variable"];
+const KINDS = [
+	"class",
+	"interface",
+	"trait",
+	"enum",
+	"type",
+	"function",
+	"method",
+	"property",
+	"constant",
+	"variable",
+	"suite",
+	"test",
+	"hook",
+];
 const LANGS = ["typescript", "tsx", "javascript", "php"];
 
 const symbolParam = (description: string): Param => ({

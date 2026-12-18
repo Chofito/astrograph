@@ -9,6 +9,9 @@ export type {
 	Lookup,
 	Status,
 	SymbolInfo,
+	TestCase,
+	TestFallbackInfo,
+	TestImpact,
 	TraceStep,
 } from "./graph";
 export { Graph } from "./graph";

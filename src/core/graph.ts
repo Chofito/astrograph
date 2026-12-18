@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getMeta } from "./db";
+import type { TestFallbackKind, TestFallbackReason } from "./extract/types";
 import type { Resolution } from "./link";
 
 export interface SymbolInfo {
@@ -66,6 +67,49 @@ export interface FileInfo {
 	error: string | null;
 }
 
+export interface TestCase {
+	symbol: SymbolInfo;
+	/** Enclosing suite names from outermost to innermost. */
+	suitePath: string[];
+	/** Setup/teardown hooks in the same file or any enclosing suite. */
+	sharedSetup: SymbolInfo[];
+}
+
+export interface TestFallbackInfo {
+	id: number;
+	path: string;
+	kind: TestFallbackKind;
+	reason: TestFallbackReason;
+	runner: string;
+	suite: SymbolInfo | null;
+	startLine: number;
+	endLine: number;
+}
+
+export interface TestImpact {
+	/** Statically named tests that directly or transitively reference the symbol. */
+	tests: { test: SymbolInfo; suitePath: string[]; depth: number; resolution: Resolution }[];
+	/** Shared setup hooks, suite bodies or file-level setup in test files, without asserting every candidate test ran them. */
+	sharedSetup: {
+		/** The hook or suite symbol, or null for bare file-level setup code in a test file. */
+		hook: SymbolInfo | null;
+		path: string;
+		line: number;
+		scope: "file" | "suite";
+		suite: SymbolInfo | null;
+		depth: number;
+		resolution: Resolution;
+		candidateTests: SymbolInfo[];
+	}[];
+	/** References inside dynamically named tests or unsupported runners. */
+	fallbacks: {
+		fallback: TestFallbackInfo;
+		line: number;
+		depth: number;
+		resolution: Resolution;
+	}[];
+}
+
 export interface Status {
 	root: string;
 	files: number;
@@ -92,6 +136,9 @@ const KIND_WEIGHT: Record<string, number> = {
 	property: -4,
 	constant: -1,
 	variable: -3,
+	suite: -5,
+	test: -5,
+	hook: -6,
 };
 
 const STOPWORDS = new Set(
@@ -369,6 +416,246 @@ export class Graph {
 		return this.symbolsWhere("f.path = ?1", [path], 5000).sort((a, b) => a.startLine - b.startLine || a.id - b.id);
 	}
 
+	/** Statically named test cases (all or in one file) with their suite path and enclosing shared setup hooks. */
+	testCases(path?: string): TestCase[] {
+		const tests = path
+			? this.symbolsWhere("s.kind = 'test' AND f.path = ?1", [path], 5000)
+			: this.symbolsWhere("s.kind = 'test'", [], 5000);
+		tests.sort((a, b) => a.path.localeCompare(b.path) || a.startLine - b.startLine || a.id - b.id);
+		const byFile = new Map<string, SymbolInfo[]>();
+		const fileSyms = (filePath: string) => {
+			let list = byFile.get(filePath);
+			if (!list) {
+				list = this.fileSymbols(filePath);
+				byFile.set(filePath, list);
+			}
+			return list;
+		};
+		return tests.map((symbol) => {
+			const syms = fileSyms(symbol.path);
+			const byId = new Map(syms.map((s) => [s.id, s]));
+			const ancestors = ancestorSuites(symbol, byId);
+			const ancestorIds = new Set(ancestors.map((s) => s.id));
+			const sharedSetup = syms.filter((s) => s.kind === "hook" && (s.parentId === null || ancestorIds.has(s.parentId)));
+			return {
+				symbol,
+				suitePath: ancestors.map((s) => s.name),
+				sharedSetup,
+			};
+		});
+	}
+
+	/** Recorded dynamic-name and unsupported-runner fallbacks (all or in one file). */
+	testFallbacks(path?: string): TestFallbackInfo[] {
+		const rows = path
+			? this.db
+					.query<FallbackRow, [string]>(
+						`SELECT tf.id, f.path, tf.suite_id AS suiteId, tf.kind, tf.reason, tf.runner,
+						        tf.start_line AS startLine, tf.end_line AS endLine
+						 FROM test_fallbacks tf
+						 JOIN files f ON f.id = tf.file_id
+						 WHERE f.path = ?1
+						 ORDER BY tf.start_line, tf.end_line, tf.id`,
+					)
+					.all(path)
+			: this.db
+					.query<FallbackRow, []>(
+						`SELECT tf.id, f.path, tf.suite_id AS suiteId, tf.kind, tf.reason, tf.runner,
+						        tf.start_line AS startLine, tf.end_line AS endLine
+						 FROM test_fallbacks tf
+						 JOIN files f ON f.id = tf.file_id
+						 ORDER BY f.path, tf.start_line, tf.end_line, tf.id`,
+					)
+					.all();
+		const suiteIds = [...new Set(rows.map((r) => r.suiteId).filter((id): id is number => id !== null))];
+		const suites = new Map(this.byIds(suiteIds).map((s) => [s.id, s]));
+		return rows.map((r) => ({
+			id: r.id,
+			path: r.path,
+			kind: r.kind,
+			reason: r.reason,
+			runner: r.runner,
+			suite: r.suiteId !== null ? (suites.get(r.suiteId) ?? null) : null,
+			startLine: r.startLine,
+			endLine: r.endLine,
+		}));
+	}
+
+	/**
+	 * Reverse-walks references from `symbol` (and its members) to separate:
+	 * - statically named test cases (direct or via helpers),
+	 * - shared setup hooks / suite bodies (with scoped candidate tests, without asserting execution),
+	 * - explicit fallbacks for dynamically named tests and unsupported runners.
+	 */
+	testImpact(symbol: SymbolInfo, depth = 3): TestImpact {
+		const seed = [symbol.id, ...this.memberIds(symbol.id)];
+		const seen = new Set<number>(seed);
+		let frontier = new Map<number, Resolution>(seed.map((id) => [id, "exact"]));
+
+		const testsMap = new Map<number, TestImpact["tests"][number]>();
+		const setupMap = new Map<string, TestImpact["sharedSetup"][number]>();
+		const fallbackMap = new Map<number, TestImpact["fallbacks"][number]>();
+
+		const fileSymCache = new Map<string, { list: SymbolInfo[]; byId: Map<number, SymbolInfo> }>();
+		const fileFbCache = new Map<string, TestFallbackInfo[]>();
+		const getFileSyms = (filePath: string) => {
+			let entry = fileSymCache.get(filePath);
+			if (!entry) {
+				const list = this.fileSymbols(filePath);
+				entry = { list, byId: new Map(list.map((s) => [s.id, s])) };
+				fileSymCache.set(filePath, entry);
+			}
+			return entry;
+		};
+		const getFileFallbacks = (filePath: string) => {
+			let list = fileFbCache.get(filePath);
+			if (!list) {
+				list = this.testFallbacks(filePath);
+				fileFbCache.set(filePath, list);
+			}
+			return list;
+		};
+
+		for (let level = 1; level <= depth && frontier.size > 0; level++) {
+			const frontierIds = [...frontier.keys()];
+			const rows: { refPath: string; fromId: number | null; targetId: number; line: number; resolution: Resolution }[] =
+				[];
+			for (const chunk of chunks(frontierIds, 500)) {
+				rows.push(
+					...this.db
+						.query<
+							{ refPath: string; fromId: number | null; targetId: number; line: number; resolution: Resolution },
+							number[]
+						>(
+							`SELECT f.path AS refPath, r.from_id AS fromId, r.target_id AS targetId, r.line, r.resolution
+							 FROM refs r
+							 JOIN files f ON f.id = r.file_id
+							 WHERE r.target_id IN (${chunk.map(() => "?").join(",")})`,
+						)
+						.all(...chunk),
+				);
+			}
+
+			const fromIds = [...new Set(rows.map((r) => r.fromId).filter((id): id is number => id !== null))];
+			const fromSyms = new Map(this.byIds(fromIds).map((s) => [s.id, s]));
+			const next = new Map<number, Resolution>();
+
+			for (const row of rows) {
+				const prevRes = frontier.get(row.targetId) ?? "exact";
+				const res = combineResolution(prevRes, row.resolution);
+				const fromSym = row.fromId !== null ? fromSyms.get(row.fromId) : undefined;
+
+				if (!fromSym || fromSym.kind === "suite") {
+					const fb = innermostFallback(getFileFallbacks(row.refPath), row.line);
+					if (fb) {
+						const prev = fallbackMap.get(fb.id);
+						if (!prev || (prev.depth === level && prev.resolution !== "exact" && res === "exact")) {
+							fallbackMap.set(fb.id, { fallback: fb, line: row.line, depth: level, resolution: res });
+						}
+						continue;
+					}
+					if (!fromSym) {
+						// Bare file-level setup in a test file (e.g. top-level `await seed()`) runs before its tests.
+						const { list } = getFileSyms(row.refPath);
+						const candidateTests = list.filter((s) => s.kind === "test");
+						if (candidateTests.length > 0) {
+							const key = `file:${row.refPath}:${row.line}`;
+							const prev = setupMap.get(key);
+							if (!prev || (prev.depth === level && prev.resolution !== "exact" && res === "exact")) {
+								setupMap.set(key, {
+									hook: null,
+									path: row.refPath,
+									line: row.line,
+									scope: "file",
+									suite: null,
+									depth: level,
+									resolution: res,
+									candidateTests,
+								});
+							}
+						}
+						continue;
+					}
+				}
+
+				if (fromSym.kind === "test") {
+					const prev = testsMap.get(fromSym.id);
+					if (!prev || (prev.depth === level && prev.resolution !== "exact" && res === "exact")) {
+						const { byId } = getFileSyms(fromSym.path);
+						testsMap.set(fromSym.id, {
+							test: fromSym,
+							suitePath: ancestorSuites(fromSym, byId).map((s) => s.name),
+							depth: level,
+							resolution: res,
+						});
+					}
+					continue;
+				}
+
+				if (fromSym.kind === "hook" || fromSym.kind === "suite") {
+					const key = `sym:${fromSym.id}`;
+					const prev = setupMap.get(key);
+					if (!prev || (prev.depth === level && prev.resolution !== "exact" && res === "exact")) {
+						const { list, byId } = getFileSyms(fromSym.path);
+						const suite =
+							fromSym.kind === "suite"
+								? fromSym
+								: fromSym.parentId !== null
+									? (byId.get(fromSym.parentId) ?? null)
+									: null;
+						const scope = suite ? "suite" : "file";
+						const candidateTests = list.filter(
+							(s) => s.kind === "test" && (suite === null || ancestorSuites(s, byId).some((a) => a.id === suite.id)),
+						);
+						setupMap.set(key, {
+							hook: fromSym,
+							path: fromSym.path,
+							line: fromSym.startLine,
+							scope,
+							suite,
+							depth: level,
+							resolution: res,
+							candidateTests,
+						});
+					}
+					continue;
+				}
+
+				if (!seen.has(fromSym.id)) {
+					seen.add(fromSym.id);
+					next.set(fromSym.id, res);
+				} else if (next.has(fromSym.id) && next.get(fromSym.id) !== "exact" && res === "exact") {
+					next.set(fromSym.id, "exact");
+				}
+			}
+
+			frontier = next;
+		}
+
+		const byLocation = (
+			a: { depth: number; path: string; line: number },
+			b: { depth: number; path: string; line: number },
+		) => a.depth - b.depth || a.path.localeCompare(b.path) || a.line - b.line;
+
+		return {
+			tests: [...testsMap.values()].sort((a, b) =>
+				byLocation(
+					{ depth: a.depth, path: a.test.path, line: a.test.startLine },
+					{ depth: b.depth, path: b.test.path, line: b.test.startLine },
+				),
+			),
+			sharedSetup: [...setupMap.values()].sort((a, b) =>
+				byLocation({ depth: a.depth, path: a.path, line: a.line }, { depth: b.depth, path: b.path, line: b.line }),
+			),
+			fallbacks: [...fallbackMap.values()].sort((a, b) =>
+				byLocation(
+					{ depth: a.depth, path: a.fallback.path, line: a.fallback.startLine },
+					{ depth: b.depth, path: b.fallback.path, line: b.fallback.startLine },
+				),
+			),
+		};
+	}
+
 	/**
 	 * Files a user-supplied path refers to: an exact path, a unique path suffix
 	 * (`repo.ts`), or every file under a directory.
@@ -530,6 +817,44 @@ export class Graph {
 		}
 		return out;
 	}
+}
+
+interface FallbackRow {
+	id: number;
+	path: string;
+	suiteId: number | null;
+	kind: TestFallbackKind;
+	reason: TestFallbackReason;
+	runner: string;
+	startLine: number;
+	endLine: number;
+}
+
+function ancestorSuites(symbol: SymbolInfo, byId: Map<number, SymbolInfo>): SymbolInfo[] {
+	const chain: SymbolInfo[] = [];
+	const visited = new Set<number>([symbol.id]);
+	let current = symbol.parentId;
+	while (current !== null && !visited.has(current)) {
+		visited.add(current);
+		const parent = byId.get(current);
+		if (!parent) break;
+		if (parent.kind === "suite") chain.unshift(parent);
+		current = parent.parentId;
+	}
+	return chain;
+}
+
+function innermostFallback(fallbacks: TestFallbackInfo[], line: number): TestFallbackInfo | undefined {
+	let best: TestFallbackInfo | undefined;
+	for (const fb of fallbacks) {
+		if (line < fb.startLine || line > fb.endLine) continue;
+		if (!best || fb.endLine - fb.startLine < best.endLine - best.startLine) best = fb;
+	}
+	return best;
+}
+
+function combineResolution(a: Resolution, b: Resolution): Resolution {
+	return a === "exact" && b === "exact" ? "exact" : a === "inferred" || b === "inferred" ? "inferred" : b;
 }
 
 interface EdgeRow extends Partial<RawSymbol> {

@@ -1,23 +1,66 @@
 import type { Node, Tree } from "web-tree-sitter";
-import { type ExtractedSymbol, type Extraction, type RefKind, type SymbolKind, signatureOf } from "./types";
+import {
+	type ExtractedSymbol,
+	type Extraction,
+	type RefKind,
+	type SymbolKind,
+	signatureOf,
+	type TestFallbackKind,
+} from "./types";
 
 interface Scope {
 	/** Symbol that owns refs found here (null = file level). */
 	owner: number | null;
 	/** Enclosing class symbol, used to qualify members. */
 	cls: number | null;
+	/** Enclosing static `bun:test` suite symbol, used to qualify nested suites, tests and hooks. */
+	suite: number | null;
 	/** Only file-level declarations become symbols; nested ones fold into their owner. */
 	topLevel: boolean;
+	/** True at file level and inside suite callbacks, where test/suite/hook calls are recognized. */
+	allowTests: boolean;
+	/** True inside a dynamically named `bun:test` suite; nested tests fall back instead of getting static IDs. */
+	inDynamicSuite: boolean;
 	/** Known receiver types: `x` from `const x = new Foo()` or `x: Foo`, `this.db` from fields. */
 	types: Map<string, string>;
 }
 
+type TestApi = "describe" | "test" | "it" | "beforeAll" | "beforeEach" | "afterAll" | "afterEach";
+
+interface TestImports {
+	bunBindings: Map<string, TestApi>;
+	bunNamespaces: Set<string>;
+	externalBindings: Map<string, { api: TestApi; runner: string }>;
+	externalNamespaces: Map<string, string>;
+	localNames: Set<string>;
+}
+
+interface MatchedTestCall {
+	api: TestApi;
+	kind: TestFallbackKind;
+	runner: string;
+	isBunTest: boolean;
+	dynamic: boolean;
+	todo: boolean;
+	calleeLabel: string;
+	curriedArgs: Node | null;
+}
+
+const TEST_APIS = new Set<TestApi>(["describe", "test", "it", "beforeAll", "beforeEach", "afterAll", "afterEach"]);
+const HOOK_APIS = new Set<TestApi>(["beforeAll", "beforeEach", "afterAll", "afterEach"]);
+const SUITE_MODIFIERS = new Set(["only", "skip", "todo", "concurrent", "serial", "if", "skipIf", "each"]);
+const TEST_MODIFIERS = new Set(["only", "skip", "todo", "failing", "concurrent", "serial", "if", "skipIf", "each"]);
+const CURRIED_MODIFIERS = new Set(["if", "skipIf", "each"]);
+const TEST_SYMBOL_KINDS = new Set<SymbolKind>(["suite", "test", "hook"]);
+
 const FUNCTION_VALUES = new Set(["arrow_function", "function_expression", "function", "generator_function"]);
 const MAX_DEPTH = 1500;
 
-/** Extracts declarations, calls, JSX renders, inheritance and module bindings from a JS/TS tree. */
+/** Extracts declarations, calls, JSX renders, inheritance, module bindings and Bun tests from a JS/TS tree. */
 export function extractTypeScript(tree: Tree): Extraction {
-	const out: Extraction = { symbols: [], refs: [], imports: [] };
+	const out: Extraction = { symbols: [], refs: [], imports: [], testFallbacks: [] };
+	const root = tree.rootNode;
+	const testImports = scanTestImports(root);
 
 	const addSymbol = (
 		node: Node,
@@ -65,10 +108,45 @@ export function extractTypeScript(tree: Tree): Extraction {
 		}
 	};
 
+	const childScope = (
+		owner: number | null,
+		opts: Partial<Pick<Scope, "cls" | "suite" | "topLevel" | "allowTests" | "inDynamicSuite" | "types">> = {},
+	): Scope => ({
+		owner,
+		cls: opts.cls ?? null,
+		suite: opts.suite ?? null,
+		topLevel: opts.topLevel ?? false,
+		allowTests: opts.allowTests ?? false,
+		inDynamicSuite: opts.inDynamicSuite ?? false,
+		types: opts.types ?? new Map(),
+	});
+
+	const addTestSymbol = (
+		node: Node,
+		name: string,
+		kind: TestFallbackKind,
+		suite: number | null,
+		signature: string,
+	): number => {
+		const suiteName = suite !== null ? out.symbols[suite]?.qualifiedName : undefined;
+		const symbol: ExtractedSymbol = {
+			name,
+			qualifiedName: suiteName ? `${suiteName} > ${name}` : name,
+			kind,
+			parent: suite,
+			exported: false,
+			startLine: node.startPosition.row + 1,
+			endLine: node.endPosition.row + 1,
+			signature,
+		};
+		out.symbols.push(symbol);
+		return out.symbols.length - 1;
+	};
+
 	const visitClass = (node: Node, name: string, scope: Scope, exported: boolean, declNode: Node = node) => {
 		const index = addSymbol(node, name, "class", scope, exported, declNode);
 		const body = node.childForFieldName("body");
-		const inner: Scope = { owner: index, cls: index, topLevel: false, types: body ? fieldTypes(body) : new Map() };
+		const inner = childScope(index, { cls: index, types: body ? fieldTypes(body) : new Map() });
 		for (let i = 0; i < node.namedChildCount; i++) {
 			const child = node.namedChild(i);
 			if (child?.type === "class_heritage") visitHeritage(child, inner);
@@ -148,7 +226,7 @@ export function extractTypeScript(tree: Tree): Extraction {
 			case "function_signature": {
 				if (!name) return;
 				const index = addSymbol(node, name, "function", scope, exported, declNode);
-				visitChildren(node, { owner: index, cls: null, topLevel: false, types: new Map() }, 0);
+				visitChildren(node, childScope(index), 0);
 				return name;
 			}
 			case "class_declaration":
@@ -159,7 +237,7 @@ export function extractTypeScript(tree: Tree): Extraction {
 			case "interface_declaration": {
 				if (!name) return;
 				const index = addSymbol(node, name, "interface", scope, exported, declNode);
-				const inner: Scope = { owner: index, cls: index, topLevel: false, types: new Map() };
+				const inner = childScope(index, { cls: index });
 				for (let i = 0; i < node.namedChildCount; i++) {
 					const child = node.namedChild(i);
 					if (child?.type !== "extends_type_clause") continue;
@@ -183,7 +261,7 @@ export function extractTypeScript(tree: Tree): Extraction {
 			case "type_alias_declaration": {
 				if (!name) return;
 				const index = addSymbol(node, name, "type", scope, exported, declNode);
-				visitChildren(node, { owner: index, cls: null, topLevel: false, types: new Map() }, 0);
+				visitChildren(node, childScope(index), 0);
 				return name;
 			}
 			case "enum_declaration":
@@ -233,7 +311,7 @@ export function extractTypeScript(tree: Tree): Extraction {
 				exported,
 				node.namedChildCount === 1 ? declNode : declarator,
 			);
-			if (value) visit(value, { owner: index, cls: null, topLevel: false, types: new Map() }, 0);
+			if (value) visit(value, childScope(index), 0);
 		}
 	};
 
@@ -323,10 +401,136 @@ export function extractTypeScript(tree: Tree): Extraction {
 			visitClass(value, "default", scope, true, node);
 		} else if (FUNCTION_VALUES.has(value.type)) {
 			const index = addSymbol(value, "default", "function", scope, true, node);
-			visitChildren(value, { owner: index, cls: null, topLevel: false, types: new Map() }, 0);
+			visitChildren(value, childScope(index), 0);
 		} else {
 			visit(value, scope, 0);
 		}
+	};
+
+	const visitTestCall = (node: Node, match: MatchedTestCall, scope: Scope, depth: number): boolean => {
+		const args = node.childForFieldName("arguments");
+		if (!args) return false;
+		const startLine = node.startPosition.row + 1;
+		const endLine = node.endPosition.row + 1;
+
+		if (!match.isBunTest) {
+			if (!looksLikeTestCall(match, args)) return false;
+			out.testFallbacks.push({
+				kind: match.kind,
+				reason: "unsupported-runner",
+				runner: match.runner,
+				suite: null,
+				startLine,
+				endLine,
+			});
+			const argScope = childScope(null, { allowTests: false, types: new Map(scope.types) });
+			if (match.curriedArgs) visitChildren(match.curriedArgs, argScope, depth + 1);
+			for (let i = 0; i < args.namedChildCount; i++) {
+				const arg = args.namedChild(i);
+				if (!arg) continue;
+				if (match.kind === "suite" && FUNCTION_VALUES.has(arg.type)) {
+					visitChildren(arg, childScope(null, { allowTests: true, types: new Map(scope.types) }), depth + 1);
+				} else {
+					visit(arg, argScope, depth + 1);
+				}
+			}
+			return true;
+		}
+
+		// bun:test hook: beforeAll / beforeEach / afterAll / afterEach
+		if (match.kind === "hook") {
+			if (args.namedChildCount === 0) return false;
+			if (scope.inDynamicSuite) {
+				visitChildren(
+					args,
+					childScope(scope.owner, { suite: scope.suite, inDynamicSuite: true, types: new Map(scope.types) }),
+					depth + 1,
+				);
+				return true;
+			}
+			const index = addTestSymbol(node, match.api, "hook", scope.suite, `${match.api}()`);
+			visitChildren(args, childScope(index, { suite: scope.suite, types: new Map(scope.types) }), depth + 1);
+			return true;
+		}
+
+		// bun:test suite (describe) or test case (test / it)
+		if (args.namedChildCount === 0) return false;
+		const nameArg = args.namedChild(0);
+		const staticName = !match.dynamic ? staticStringValue(nameArg) : undefined;
+		const curriedScope = childScope(scope.owner, {
+			suite: scope.suite,
+			inDynamicSuite: scope.inDynamicSuite,
+			types: new Map(scope.types),
+		});
+
+		if (scope.inDynamicSuite || staticName === undefined) {
+			if (!scope.inDynamicSuite) {
+				out.testFallbacks.push({
+					kind: match.kind,
+					reason: "dynamic-name",
+					runner: "bun:test",
+					suite: scope.suite,
+					startLine,
+					endLine,
+				});
+			}
+			if (match.curriedArgs) visitChildren(match.curriedArgs, curriedScope, depth + 1);
+			for (let i = 0; i < args.namedChildCount; i++) {
+				const arg = args.namedChild(i);
+				if (!arg) continue;
+				if (match.kind === "suite" && FUNCTION_VALUES.has(arg.type)) {
+					visitChildren(
+						arg,
+						childScope(scope.suite, {
+							suite: scope.suite,
+							allowTests: true,
+							inDynamicSuite: true,
+							types: new Map(scope.types),
+						}),
+						depth + 1,
+					);
+				} else {
+					visit(
+						arg,
+						childScope(scope.suite, {
+							suite: scope.suite,
+							inDynamicSuite: scope.inDynamicSuite || match.kind === "suite",
+							types: new Map(scope.types),
+						}),
+						depth + 1,
+					);
+				}
+			}
+			return true;
+		}
+
+		// Statically named bun:test suite or test case
+		const index = addTestSymbol(
+			node,
+			staticName,
+			match.kind,
+			scope.suite,
+			formatTestSignature(match.calleeLabel, staticName),
+		);
+		if (match.curriedArgs) visitChildren(match.curriedArgs, curriedScope, depth + 1);
+		for (let i = 1; i < args.namedChildCount; i++) {
+			const arg = args.namedChild(i);
+			if (!arg) continue;
+			if (match.kind === "suite" && FUNCTION_VALUES.has(arg.type)) {
+				visitChildren(
+					arg,
+					childScope(index, { suite: index, allowTests: true, types: new Map(scope.types) }),
+					depth + 1,
+				);
+			} else {
+				visit(
+					arg,
+					childScope(index, { suite: match.kind === "suite" ? index : scope.suite, types: new Map(scope.types) }),
+					depth + 1,
+				);
+			}
+		}
+		return true;
 	};
 
 	const visit = (node: Node, scope: Scope, depth: number): void => {
@@ -342,6 +546,10 @@ export function extractTypeScript(tree: Tree): Extraction {
 				}
 				break;
 			case "call_expression": {
+				if (scope.allowTests) {
+					const matched = matchTestCall(node, testImports);
+					if (matched && visitTestCall(node, matched, scope, depth)) return;
+				}
 				const fn = node.childForFieldName("function");
 				if (fn?.type === "identifier" && fn.text === "require") return;
 				if (fn && fn.type !== "import" && fn.type !== "super") addRef("call", fn, scope, lineOf(node));
@@ -378,17 +586,16 @@ export function extractTypeScript(tree: Tree): Extraction {
 					visitDeclaration(node, scope, false, node);
 					return;
 				}
-				// Callbacks at file level (`describe(() => …)`) are not file scope.
-				if (scope.topLevel && FUNCTION_VALUES.has(node.type)) {
-					visitChildren(node, { ...scope, topLevel: false }, depth);
+				// Callbacks at file level or suite level are not file scope.
+				if ((scope.topLevel || scope.allowTests) && FUNCTION_VALUES.has(node.type)) {
+					visitChildren(node, { ...scope, topLevel: false, allowTests: false }, depth);
 					return;
 				}
 		}
 		visitChildren(node, scope, depth);
 	};
 
-	const root = tree.rootNode;
-	visitChildren(root, { owner: null, cls: null, topLevel: true, types: new Map() }, 0);
+	visitChildren(root, childScope(null, { topLevel: true, allowTests: true }), 0);
 	addUses(out, uses);
 	return out;
 }
@@ -402,7 +609,7 @@ function addUses(out: Extraction, uses: { kind: "type" | "use"; node: Node; owne
 	if (uses.length === 0) return;
 	const bound = new Set<string>();
 	const namespaces = new Set<string>();
-	for (const s of out.symbols) if (s.parent === null) bound.add(s.name);
+	for (const s of out.symbols) if (s.parent === null && !TEST_SYMBOL_KINDS.has(s.kind)) bound.add(s.name);
 	for (const i of out.imports) {
 		if (i.reexport) continue;
 		if (i.imported === "*") namespaces.add(i.local);
@@ -626,4 +833,240 @@ function hasModifier(param: Node): boolean {
 		if (type === "accessibility_modifier" || type === "readonly" || type === "override_modifier") return true;
 	}
 	return false;
+}
+
+/**
+ * Scans top-level statements once to find `bun:test` bindings, external runner
+ * imports and local declarations before walking test/suite/hook calls.
+ */
+function scanTestImports(root: Node): TestImports {
+	const result: TestImports = {
+		bunBindings: new Map(),
+		bunNamespaces: new Set(),
+		externalBindings: new Map(),
+		externalNamespaces: new Map(),
+		localNames: new Set(),
+	};
+
+	const recordImport = (source: string, imported: string, local: string) => {
+		if (source === "bun:test") {
+			if (imported === "*") result.bunNamespaces.add(local);
+			else if (TEST_APIS.has(imported as TestApi)) result.bunBindings.set(local, imported as TestApi);
+			return;
+		}
+		if (source.startsWith(".") || source.startsWith("/")) {
+			result.localNames.add(local);
+			return;
+		}
+		if (imported === "*") {
+			result.externalNamespaces.set(local, source);
+		} else if (TEST_APIS.has(imported as TestApi)) {
+			result.externalBindings.set(local, { api: imported as TestApi, runner: source });
+		} else {
+			result.localNames.add(local);
+		}
+	};
+
+	const recordDecl = (decl: Node) => {
+		if (decl.type === "lexical_declaration" || decl.type === "variable_declaration") {
+			for (let j = 0; j < decl.namedChildCount; j++) {
+				const declarator = decl.namedChild(j);
+				if (declarator?.type !== "variable_declarator") continue;
+				const nameNode = declarator.childForFieldName("name");
+				const value = declarator.childForFieldName("value");
+				if (!nameNode) continue;
+				const required = value ? requireSource(value) : undefined;
+				if (required !== undefined) {
+					if (nameNode.type === "identifier") {
+						recordImport(required, "*", nameNode.text);
+					} else if (nameNode.type === "object_pattern") {
+						for (let k = 0; k < nameNode.namedChildCount; k++) {
+							const prop = nameNode.namedChild(k);
+							if (prop?.type === "shorthand_property_identifier_pattern") {
+								recordImport(required, prop.text, prop.text);
+							} else if (prop?.type === "pair_pattern") {
+								const key = prop.childForFieldName("key")?.text;
+								const val = prop.childForFieldName("value");
+								if (key && val?.type === "identifier") recordImport(required, key, val.text);
+							}
+						}
+					}
+					continue;
+				}
+				if (nameNode.type === "identifier") result.localNames.add(nameNode.text);
+			}
+			return;
+		}
+		const name = decl.childForFieldName("name")?.text;
+		if (name) result.localNames.add(name);
+	};
+
+	for (let i = 0; i < root.namedChildCount; i++) {
+		const stmt = root.namedChild(i);
+		if (!stmt) continue;
+		if (stmt.type === "import_statement") {
+			const source = stringValue(stmt.childForFieldName("source"));
+			if (source === undefined) continue;
+			for (let j = 0; j < stmt.namedChildCount; j++) {
+				const clause = stmt.namedChild(j);
+				if (clause?.type !== "import_clause") continue;
+				for (let k = 0; k < clause.namedChildCount; k++) {
+					const part = clause.namedChild(k);
+					if (!part) continue;
+					if (part.type === "identifier") {
+						recordImport(source, "default", part.text);
+					} else if (part.type === "namespace_import") {
+						const local = part.namedChild(0)?.text;
+						if (local) recordImport(source, "*", local);
+					} else if (part.type === "named_imports") {
+						for (const [imported, local] of specifiers(part)) recordImport(source, imported, local);
+					}
+				}
+			}
+		} else if (stmt.type === "export_statement") {
+			const decl = stmt.childForFieldName("declaration");
+			if (decl) recordDecl(decl);
+		} else if (isDeclaration(stmt.type)) {
+			recordDecl(stmt);
+		}
+	}
+	return result;
+}
+
+/** Recognizes `describe`/`test`/`it`/hook calls from `bun:test`, external runners or bare globals. */
+function matchTestCall(node: Node, imports: TestImports): MatchedTestCall | undefined {
+	let target = node.childForFieldName("function");
+	let curriedArgs: Node | null = null;
+	if (target?.type === "call_expression") {
+		curriedArgs = target.childForFieldName("arguments");
+		target = target.childForFieldName("function");
+	}
+	if (!target) return undefined;
+
+	const chain = memberChain(target);
+	if (!chain || chain.length === 0) return undefined;
+
+	const head = chain[0] as string;
+	let api: TestApi | undefined;
+	let runner = "bun:test";
+	let isBunTest = false;
+	let modStart = 1;
+
+	if (imports.bunBindings.has(head)) {
+		api = imports.bunBindings.get(head);
+		isBunTest = true;
+	} else if (imports.bunNamespaces.has(head)) {
+		const second = chain[1];
+		if (!second || !TEST_APIS.has(second as TestApi)) return undefined;
+		api = second as TestApi;
+		isBunTest = true;
+		modStart = 2;
+	} else if (imports.externalBindings.has(head)) {
+		const binding = imports.externalBindings.get(head);
+		if (!binding) return undefined;
+		api = binding.api;
+		runner = binding.runner;
+	} else if (imports.externalNamespaces.has(head)) {
+		const second = chain[1];
+		if (!second || !TEST_APIS.has(second as TestApi)) return undefined;
+		api = second as TestApi;
+		runner = imports.externalNamespaces.get(head) ?? "external";
+		modStart = 2;
+	} else if (!imports.localNames.has(head) && TEST_APIS.has(head as TestApi)) {
+		api = head as TestApi;
+		runner = "global";
+	} else {
+		return undefined;
+	}
+
+	if (!api) return undefined;
+	const modifiers = chain.slice(modStart);
+	const isHook = HOOK_APIS.has(api);
+	if (isHook) {
+		if (modifiers.length > 0 || curriedArgs !== null) return undefined;
+		return {
+			api,
+			kind: "hook",
+			runner,
+			isBunTest,
+			dynamic: false,
+			todo: false,
+			calleeLabel: api,
+			curriedArgs: null,
+		};
+	}
+
+	const allowed = api === "describe" ? SUITE_MODIFIERS : TEST_MODIFIERS;
+	for (const mod of modifiers) {
+		if (!allowed.has(mod)) return undefined;
+	}
+	const lastMod = modifiers.at(-1);
+	if (curriedArgs !== null && (!lastMod || !CURRIED_MODIFIERS.has(lastMod))) return undefined;
+	// An uninvoked curried call like `test.each(rows)` without the outer `(...)` is not a test body yet.
+	if (curriedArgs === null && lastMod && CURRIED_MODIFIERS.has(lastMod)) return undefined;
+
+	const kind: TestFallbackKind = api === "describe" ? "suite" : "test";
+	const calleeLabel = modifiers.length > 0 ? `${api}.${modifiers.join(".")}` : api;
+	return {
+		api,
+		kind,
+		runner,
+		isBunTest,
+		dynamic: modifiers.includes("each"),
+		todo: modifiers.includes("todo"),
+		calleeLabel,
+		curriedArgs,
+	};
+}
+
+/** `a.b.c` → `["a", "b", "c"]`; returns undefined for non-identifier chains. */
+function memberChain(node: Node): string[] | undefined {
+	if (node.type === "identifier") return [node.text];
+	if (node.type === "member_expression") {
+		const obj = node.childForFieldName("object");
+		const prop = node.childForFieldName("property");
+		if (!obj || !prop || prop.type !== "property_identifier") return undefined;
+		const prefix = memberChain(obj);
+		if (!prefix) return undefined;
+		prefix.push(prop.text);
+		return prefix;
+	}
+	return undefined;
+}
+
+/** Guards bare-global / external-runner fallback detection against ordinary function calls. */
+function looksLikeTestCall(match: MatchedTestCall, args: Node): boolean {
+	if (match.kind === "hook") {
+		const first = args.namedChild(0);
+		return first !== null && (FUNCTION_VALUES.has(first.type) || first.type === "identifier");
+	}
+	if (match.todo && args.namedChildCount >= 1) return true;
+	if (args.namedChildCount < 2) return false;
+	for (let i = 1; i < args.namedChildCount; i++) {
+		const arg = args.namedChild(i);
+		if (arg && (FUNCTION_VALUES.has(arg.type) || arg.type === "identifier")) return true;
+	}
+	return false;
+}
+
+/** Extracts a static non-empty string literal (quoted string or substitution-free template literal). */
+function staticStringValue(node: Node | null): string | undefined {
+	if (!node) return undefined;
+	if (node.type === "string") {
+		const text = node.text.slice(1, -1);
+		return text.length > 0 ? text : undefined;
+	}
+	if (node.type === "template_string") {
+		for (let i = 0; i < node.namedChildCount; i++) {
+			if (node.namedChild(i)?.type === "template_substitution") return undefined;
+		}
+		const text = node.text.slice(1, -1);
+		return text.length > 0 ? text : undefined;
+	}
+	return undefined;
+}
+
+function formatTestSignature(callee: string, name: string): string {
+	const sig = `${callee}(${JSON.stringify(name)})`;
+	return sig.length > 160 ? `${sig.slice(0, 157)}...` : sig;
 }

@@ -127,6 +127,7 @@ class Writer {
 	private readonly symbol;
 	private readonly ref;
 	private readonly imp;
+	private readonly testFallback;
 
 	constructor(db: Database) {
 		this.del = db.prepare("DELETE FROM files WHERE id = ?");
@@ -142,6 +143,9 @@ class Writer {
 			"INSERT INTO refs (file_id, from_id, kind, name, receiver, hints, line) VALUES (?, ?, ?, ?, ?, ?, ?)",
 		);
 		this.imp = db.prepare("INSERT INTO imports (file_id, local, imported, source, reexport) VALUES (?, ?, ?, ?, ?)");
+		this.testFallback = db.prepare(
+			"INSERT INTO test_fallbacks (file_id, suite_id, kind, reason, runner, start_line, end_line) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		);
 	}
 
 	deleteFile(id: number) {
@@ -180,6 +184,10 @@ class Writer {
 		}
 		for (const i of extraction.imports) {
 			this.imp.run(fileId, i.local, i.imported, i.source, i.reexport ? 1 : 0);
+		}
+		for (const fb of extraction.testFallbacks) {
+			const suiteId = fb.suite === null ? null : (ids[fb.suite] ?? null);
+			this.testFallback.run(fileId, suiteId, fb.kind, fb.reason, fb.runner, fb.startLine, fb.endLine);
 		}
 	}
 }

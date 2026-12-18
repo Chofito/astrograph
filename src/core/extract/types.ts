@@ -10,7 +10,24 @@ export type SymbolKind =
 	| "method"
 	| "property"
 	| "constant"
-	| "variable";
+	| "variable"
+	| "suite"
+	| "test"
+	| "hook";
+
+export type TestFallbackReason = "dynamic-name" | "unsupported-runner";
+export type TestFallbackKind = "suite" | "test" | "hook";
+
+/** A test, suite or hook whose identity cannot be statically named (dynamic name or unsupported runner). */
+export interface ExtractedTestFallback {
+	kind: TestFallbackKind;
+	reason: TestFallbackReason;
+	runner: string;
+	/** Enclosing static suite symbol index, or null at file level / unsupported runner. */
+	suite: number | null;
+	startLine: number;
+	endLine: number;
+}
 
 /** `type`: a name in a type position. `use`: a name read as a value (callback, `X.y`, `{ X }`). JS/TS only. */
 export type RefKind = "call" | "new" | "extends" | "implements" | "render" | "type" | "use";
@@ -60,6 +77,7 @@ export interface Extraction {
 	symbols: ExtractedSymbol[];
 	refs: ExtractedRef[];
 	imports: ExtractedImport[];
+	testFallbacks: ExtractedTestFallback[];
 }
 
 /**

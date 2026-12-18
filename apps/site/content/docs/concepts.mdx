@@ -9,6 +9,11 @@ Top-level declarations and class/interface members:
 
 - **TypeScript / JavaScript**: classes, interfaces, functions, methods, fields, top-level
   constants and variables, type aliases, enums. Qualified as `Class.member`.
+- **Bun tests (`bun:test`)**: statically named `describe` suites (`suite`), `test`/`it` cases
+  (`test`) and lifecycle hooks (`hook`: `beforeAll`, `beforeEach`, `afterAll`, `afterEach`),
+  qualified by suite path (`outer > inner > case`). Hooks stay scoped as shared setup rather than
+  claiming every test executed them; dynamic names (`.each`, variables, interpolated templates) and
+  other test runners fall back instead of receiving static test identities.
 - **PHP**: classes, interfaces, traits, enums, functions, methods, properties, constants.
   Qualified with their namespace: `App\Models\User::save`.
 
