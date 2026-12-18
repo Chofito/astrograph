@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- JS/TS (`bun:test`): statically named `describe` suites, `test`/`it` cases and lifecycle hooks
+  (`beforeAll`, `beforeEach`, `afterAll`, `afterEach`) now appear in `outline`, `callers`,
+  `impact` and `search --kind test|suite|hook` with suite-qualified names (`suite > case`) and
+  source ranges. Shared setup hooks stay separate from direct test calls without asserting every
+  test ran them, and dynamic names or unsupported runners record explicit fallbacks. The index is
+  rebuilt on first use (`SCHEMA_VERSION` bumped to `8`).
 - Experimental spec validation: `astrograph spec validate <file>` validates a versioned YAML rule
   spec (JSON-compatible subset) with JSON Schema (Draft 2020-12) and a separate semantic pass
   without requiring source files, an index, or network access. Reports planned cases with no

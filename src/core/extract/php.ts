@@ -27,7 +27,7 @@ const MAX_DEPTH = 1500;
  * target as FQN candidates, using the file's namespace and `use` imports.
  */
 export function extractPhp(tree: Tree): Extraction {
-	const out: Extraction = { symbols: [], refs: [], imports: [] };
+	const out: Extraction = { symbols: [], refs: [], imports: [], testFallbacks: [] };
 	const ctx: FileContext = { namespace: "", classes: new Map(), functions: new Map() };
 
 	const qualify = (name: string) => (ctx.namespace ? `${ctx.namespace}\\${name}` : name);

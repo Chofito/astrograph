@@ -35,7 +35,19 @@ src/
    are read and hashed; an unchanged hash only refreshes the mtime.
 3. **Extract.** Each changed file is parsed and walked once. The extractor emits:
    - *symbols*: top-level declarations and class/interface members. Code nested inside a function
-     is not a symbol; its references belong to the enclosing symbol.
+     is not a symbol; its references belong to the enclosing symbol. In JS/TS files that import
+     from `bun:test`, statically named `describe` suites, `test`/`it` cases and lifecycle hooks
+     (`beforeAll`, `beforeEach`, `afterAll`, `afterEach`) are also extracted as `suite`, `test`
+     and `hook` symbols (never participating in value/type binding resolution), retaining source
+     ranges and owned references. Hooks remain scoped to their file or enclosing suite as shared
+     setup rather than asserting every test executed them.
+   - *test fallbacks* (JS/TS): `bun:test` calls with non-static names (variables, interpolated
+     templates, `.each`, or cases inside a dynamic `describe`) and test/suite/hook calls from
+     unsupported runners (e.g. `vitest`, `@jest/globals`, `node:test`, or bare globals) are
+     recorded in `test_fallbacks` with their source range and reason (`dynamic-name` or
+     `unsupported-runner`) instead of fabricating static test identities. Calls to `test`/`describe`
+     inside arbitrary helper functions or using control flow without static names are outside
+     static extraction.
    - *references*: `call`, `new`, `extends`, `implements`, `render` (JSX), each with the called
      name, a receiver (`this`, `$this->repo`, an identifier, or `?` when it is an expression), and
      optional type hints computed in the file (see below). JS/TS also records `type` (a name in a
@@ -54,11 +66,14 @@ serializes concurrent writers.
 ## Data model
 
 `files` (path, lang, size, mtime, hash, error) → `symbols` (name, qualified_name, kind,
-parent_id, lines, signature, return_type) and `refs` (from_id, kind, name, receiver, hints,
-target_id, resolution) and `imports`. Deleting a file cascades. Source code is **not** stored:
-code shown in results is read from disk at query time.
+parent_id, lines, signature, return_type), `refs` (from_id, kind, name, receiver, hints,
+target_id, resolution), `imports` and `test_fallbacks` (suite_id, kind, reason, runner, lines).
+Deleting a file cascades. Source code is **not** stored: code shown in results is read from disk
+at query time.
 
-Qualified names: JS/TS `Class.member` (unique per file), PHP `Ns\Class::member` (global).
+Qualified names: JS/TS `Class.member` (unique per file), Bun tests `suite > case` (file-scoped;
+duplicate names or hooks in one suite are distinguished by `#id` and line range), PHP
+`Ns\Class::member` (global).
 
 The index is a disposable cache. When `SCHEMA_VERSION` in `db.ts` changes, old indexes are
 deleted and rebuilt. There are no migrations. Bump it whenever the schema, extraction output or
