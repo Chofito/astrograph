@@ -5,11 +5,20 @@ A local code graph for **TypeScript, JavaScript and PHP**, built for coding agen
 Astrograph parses your project with [tree-sitter](https://tree-sitter.github.io/), stores
 declarations and references in a SQLite file under `.astrograph/`, and answers structural
 questions (who calls this, what breaks if I change it, how does A reach B) through a CLI and
-an MCP server. Agents get the relevant code in one call instead of grep-and-read loops.
+an MCP server. Agents can start with signatures and request the source they need.
 
 - **Local only.** No network, no telemetry, no LLM calls. Your code never leaves the machine.
 - **Fast and incremental.** A few thousand files index in seconds; afterwards only changed files are re-parsed.
 - **Honest.** Every reference is tagged `exact`, `inferred`, `ambiguous`, `external` or `unresolved`, never silently guessed.
+
+## Where this is going
+
+When an agent changes an operation, which decisions should it preserve? Which examples still
+pass? The [roadmap](ROADMAP.md) connects those questions to the code graph. The
+[first milestone](https://github.com/Chofito/astrograph/milestone/1) will try a rule written
+before implementation, a readable Markdown view and checks against actual behavior without
+annotations in application code. These features are planned. The commands below describe
+the current graph.
 
 ## Install
 
@@ -71,12 +80,14 @@ to run.
 
 ### Token budgets
 
-Every answer is built for an agent's context window:
+For a small first response, call `astrograph_context` with `includeCode: false` and use
+`astrograph_node` with `includeCode: true` for a specific result.
 
-- **`maxTokens`** on every tool (defaults from 1.5k for `search` to 6k for `context`). Answers are
-  fitted to it: lists stop early, code is cut at a line boundary, `context` degrades to signatures.
-- **Nothing is cut silently.** A cut list ends with `… 18 more (showing 1–20 of 38); continue with
-  offset=20`; cut code says `… lines 74-355 not shown`.
+- **`maxTokens`** sets an approximate per-answer budget on tools that expose it. The defaults
+  include 1.5k for `search` and 6k for `context`. Use `maxDepth` to limit `trace`.
+- **Continuation.** A paged list can end with `… 18 more (showing 1–20 of 38); continue with
+  offset=20`. Under a tight budget, `context` can omit an entry without a notice
+  ([#40](https://github.com/Chofito/astrograph/issues/40)).
 - **`outline`** shows what a file, directory or class contains (signatures and line ranges, no
   bodies), so an agent reads only the lines it needs.
 - **Line-numbered source** (`72│ async updateItemV2(…`), so edits and follow-up reads can target lines.

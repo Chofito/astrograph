@@ -8,7 +8,8 @@ before proposing an approach that sounds obvious: it may already have been tried
 
 **Use Astrograph on this repository.** If the `astrograph_*` MCP tools are available, explore with
 them (`outline` before reading a file, `context` for "how does X work", `callers`/`impact` before
-editing). If an answer is wrong or wastes tokens, say so: that is product feedback (see #2).
+editing). If an answer is wrong or wastes tokens, report the query, what you expected and
+what you got. Use a small public reproduction and exclude private project data.
 
 ## Where information lives
 
@@ -19,7 +20,9 @@ editing). If an answer is wrong or wastes tokens, say so: that is product feedba
 | Why was it decided this way? | `DECISIONS.md` (append-only) | the change that makes a non-obvious decision |
 | Where is it going? | `ROADMAP.md` | the owner, at the end of each release |
 | What changed in a release? | `CHANGELOG.md` | every user-visible change |
-| What is the next concrete task? | GitHub issues | — |
+| What is the next concrete task? | GitHub issues and milestones | the change that scopes or completes it |
+| What still needs a decision? | GitHub Discussions | the person proposing the decision |
+| How do I write an issue? | `CONTRIBUTING.md` | the change that alters the workflow |
 
 Do not create other documentation files.
 
@@ -27,8 +30,10 @@ Do not create other documentation files.
 
 - Work on what is in **Now** in `ROADMAP.md`, or on a GitHub issue the owner points to. If a task
   is not there, say so before starting, and propose it as an issue instead.
-- A new feature needs a reason in terms of the roadmap metric (fewer tool calls / tokens, right
-  answers) or a concrete pain from real use. Otherwise propose it for *Later* instead of building it.
+- A new feature needs a concrete pain from real use or a measurable effect on review decisions,
+  answer correctness or context cost. Otherwise propose it for *Later*.
+- Read the issue, comments and blockers first. Follow [CONTRIBUTING.md](CONTRIBUTING.md)
+  for labels, milestones and dependencies. Keep proposed features out of usage instructions.
 - Anything listed under *Not doing* needs a new DECISIONS.md entry first.
 
 ## Workflow
@@ -71,8 +76,9 @@ Releases are cut from `main` when a set of user-visible changes is worth shippin
 
 - **Keep it small.** Prefer deleting code to adding layers. No new abstractions for a single
   caller, no feature flags, no compatibility shims for old index formats (bump `SCHEMA_VERSION`).
-- **Code is the source of truth.** When behavior or design changes, update the file the table
-  above assigns it to, in the same change.
+- **Keep intent and results separate.** Describe shipped behavior from the implementation.
+  Check it against the approved requirement. If they disagree, surface the difference before
+  changing the expectation. Update the relevant docs in the same change.
 - **Keep tests green.** Add or update tests under `test/` with every behavior change and run
   `bun test`, `bun run typecheck` and `bun run check` before finishing.
 - **Indexing performance is a budget.** CI's `bench` job indexes the reference repositories
