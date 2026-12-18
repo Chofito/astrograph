@@ -1,24 +1,33 @@
-import { resolve } from "node:path";
-import { Project, type SymbolInfo } from "../core";
+import { existsSync } from "node:fs";
+import { relative, resolve } from "node:path";
+import { findProjectRoot, Project, type SymbolInfo } from "../core";
 import {
 	type BindingsDocument,
 	type BindingsResolution,
 	type CaseEvaluation,
 	canonicalJson,
 	computeSourceRevision,
+	diffDirectoryFiles,
 	type EvidenceDocument,
 	type EvidenceEvaluation,
 	evaluateEvidence,
+	extractGitRefToTemp,
+	formatChangeReview,
 	type JsonValue,
+	listGitChangedFiles,
 	type ResolvedBindingEntry,
 	type ReverseBindingLookup,
+	readGitFileAtRef,
 	resolveBindings,
 	reverseLookupBindings,
+	reviewChange,
 	type SpecDiagnostic,
 	type SpecValidationSuccess,
 	validateBindingsFile,
+	validateBindingsSource,
 	validateEvidenceFile,
 	validateSpecFile,
+	validateSpecSource,
 } from "../spec";
 import {
 	booleanValue,
@@ -27,6 +36,7 @@ import {
 	type CliRunResult,
 	ok,
 	parseCommandArgs,
+	stringListValue,
 	stringValue,
 	style,
 	symbols,
@@ -40,6 +50,7 @@ Subcommands
   validate <file>         validate a YAML rule spec and report planned cases (no index required)
   bindings <file>         resolve operation-to-symbol bindings or reverse-lookup an entry symbol
   check <file>            compare approved examples against independent, revision-specific observations
+  review <file>           compare an explicit baseline with a proposed revision and report drift
 
 Run \`astrograph spec <subcommand> --help\` for options.`;
 
@@ -72,6 +83,28 @@ Options:
   -p, --path <dir>        Project directory for source revision identity (default: cwd)
       --source-rev <rev>  Explicit source revision string (overrides computed revision)`;
 
+const REVIEW_USAGE = `Usage: astrograph spec review <spec-file> [options]
+
+Compare an explicit baseline against the proposed revision over declared
+operations, reusing static impact and revision-specific observations. Produces
+a local, bounded text report grouped by rule and operation without changing the
+checked-out branch or posting results.
+
+Options:
+      --base <ref>            Git baseline ref (e.g. main, HEAD~1); read-only via git show/archive
+      --base-dir <dir>        Explicit local directory for the baseline revision (alternative to --base)
+      --base-spec <file>      Explicit baseline spec file (defaults to same relative path in baseline)
+      --base-bindings <file>  Explicit baseline bindings file (defaults to same relative path in baseline)
+  -b, --bindings <file>       Proposed bindings YAML file (optional)
+  -e, --evidence <file>       Proposed observation evidence file (optional)
+      --scope <path>          Declared scope file or directory prefix (repeatable)
+      --changed <file>        Explicit changed file path (repeatable; auto-detected from git or --base-dir)
+      --doc <file>            Relevant decision or doc pointer (repeatable)
+  -p, --path <dir>            Proposed project directory (default: cwd)
+      --source-rev <rev>      Explicit proposed source revision (overrides computed revision)
+      --depth <n>             Reverse impact depth (default: 3)
+      --max-tokens <n>        Approximate token budget for the report (default: 3000)`;
+
 export async function runSpec(args: string[], ctx: CliContext): Promise<CliRunResult> {
 	const [subcommand, ...rest] = args;
 	if (!subcommand || subcommand === "--help" || subcommand === "-h" || subcommand === "help") {
@@ -85,6 +118,9 @@ export async function runSpec(args: string[], ctx: CliContext): Promise<CliRunRe
 	}
 	if (subcommand === "check") {
 		return runSpecCheck(rest, ctx);
+	}
+	if (subcommand === "review") {
+		return await runSpecReview(rest, ctx);
 	}
 	throw new CliError(`unknown spec subcommand "${subcommand}"\n\n${SPEC_USAGE}`);
 }
@@ -252,6 +288,221 @@ function runSpecCheck(args: string[], ctx: CliContext): CliRunResult {
 		stdout: `${formatEvidenceEvaluation(evaluation)}\n`,
 		stderr: "",
 	};
+}
+
+async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunResult> {
+	const parsed = parseCommandArgs(args, {
+		help: { type: "boolean", short: "h" },
+		base: { type: "string" },
+		"base-dir": { type: "string" },
+		"base-spec": { type: "string" },
+		"base-bindings": { type: "string" },
+		bindings: { type: "string", short: "b" },
+		evidence: { type: "string", short: "e" },
+		scope: { type: "string", multiple: true },
+		changed: { type: "string", multiple: true },
+		doc: { type: "string", multiple: true },
+		path: { type: "string", short: "p" },
+		"source-rev": { type: "string" },
+		depth: { type: "string" },
+		"max-tokens": { type: "string" },
+	});
+	if (booleanValue(parsed.values, "help")) return ok(REVIEW_USAGE);
+
+	if (parsed.positionals.length === 0) {
+		throw new CliError(`missing <spec-file>\n\n${REVIEW_USAGE}`);
+	}
+	if (parsed.positionals.length > 1) {
+		throw new CliError(`unexpected argument "${parsed.positionals[1]}"\n\n${REVIEW_USAGE}`);
+	}
+
+	const baseRef = stringValue(parsed.values, "base");
+	const baseDirOpt = stringValue(parsed.values, "base-dir");
+	const baseSpecOpt = stringValue(parsed.values, "base-spec");
+	const baseBindingsOpt = stringValue(parsed.values, "base-bindings");
+	if (baseRef && baseDirOpt) {
+		throw new CliError("specify either --base or --base-dir, not both");
+	}
+	if (!baseRef && !baseDirOpt && !baseSpecOpt) {
+		throw new CliError(
+			`missing baseline: provide --base <ref>, --base-dir <dir>, or --base-spec <file>\n\n${REVIEW_USAGE}`,
+		);
+	}
+
+	const proposedDir = resolve(ctx.cwd, stringValue(parsed.values, "path") ?? ".");
+	const baseDir = baseDirOpt ? resolve(ctx.cwd, baseDirOpt) : undefined;
+	const depthStr = stringValue(parsed.values, "depth");
+	const maxTokensStr = stringValue(parsed.values, "max-tokens");
+	const depth = depthStr !== undefined ? Number(depthStr) : 3;
+	const maxTokens = maxTokensStr !== undefined ? Number(maxTokensStr) : 3000;
+	if (!Number.isFinite(depth) || depth < 1) throw new CliError("--depth must be a positive number");
+	if (!Number.isFinite(maxTokens) || maxTokens < 100) throw new CliError("--max-tokens must be at least 100");
+
+	const specInput = parsed.positionals[0] as string;
+	const proposedSpecPath = resolve(ctx.cwd, specInput);
+	const propSpecRes = validateSpecFile(proposedSpecPath, specInput);
+	if (!propSpecRes.ok) {
+		return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("spec", propSpecRes.diagnostics)}\n` };
+	}
+
+	const bindingsInput = stringValue(parsed.values, "bindings");
+	let propBindingsDoc: BindingsDocument | undefined;
+	const proposedBindingsPath = bindingsInput ? resolve(ctx.cwd, bindingsInput) : undefined;
+	if (bindingsInput && proposedBindingsPath) {
+		const res = validateBindingsFile(proposedBindingsPath, bindingsInput);
+		if (!res.ok) {
+			return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("bindings", res.diagnostics)}\n` };
+		}
+		propBindingsDoc = res.document;
+	}
+
+	const evidenceInput = stringValue(parsed.values, "evidence");
+	let propEvidenceDoc: EvidenceDocument | undefined;
+	if (evidenceInput) {
+		const res = validateEvidenceFile(resolve(ctx.cwd, evidenceInput), evidenceInput);
+		if (!res.ok) {
+			return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("evidence", res.diagnostics)}\n` };
+		}
+		propEvidenceDoc = res.document;
+	}
+
+	const specRel = relative(proposedDir, proposedSpecPath).replace(/\\/g, "/");
+	const bindingsRel = proposedBindingsPath
+		? relative(proposedDir, proposedBindingsPath).replace(/\\/g, "/")
+		: undefined;
+
+	// Load baseline spec.
+	let baseSpecRes: ReturnType<typeof validateSpecFile>;
+	let baseSpecDisplay: string;
+	if (baseSpecOpt) {
+		baseSpecDisplay = baseSpecOpt;
+		baseSpecRes = validateSpecFile(resolve(ctx.cwd, baseSpecOpt), baseSpecOpt);
+	} else if (baseDir) {
+		const candidate = resolve(baseDir, specRel);
+		baseSpecDisplay = `${baseDirOpt}:${specRel}`;
+		baseSpecRes = validateSpecFile(candidate, baseSpecDisplay);
+	} else {
+		const raw = readGitFileAtRef(proposedDir, baseRef as string, specRel);
+		baseSpecDisplay = `${baseRef}:${specRel}`;
+		if (raw === undefined) {
+			return {
+				exitCode: 1,
+				stdout: "",
+				stderr: `${style.error("error:")} baseline spec "${baseSpecDisplay}" not found in git ref "${baseRef}"\n`,
+			};
+		}
+		baseSpecRes = validateSpecSource(raw, baseSpecDisplay);
+	}
+	if (!baseSpecRes.ok) {
+		return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("spec", baseSpecRes.diagnostics)}\n` };
+	}
+
+	// Load optional baseline bindings.
+	let baseBindingsDoc: BindingsDocument | undefined;
+	let baseBindingsDisplay: string | undefined;
+	if (baseBindingsOpt) {
+		baseBindingsDisplay = baseBindingsOpt;
+		const res = validateBindingsFile(resolve(ctx.cwd, baseBindingsOpt), baseBindingsOpt);
+		if (!res.ok) {
+			return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("bindings", res.diagnostics)}\n` };
+		}
+		baseBindingsDoc = res.document;
+	} else if (baseDir && bindingsRel && !bindingsRel.startsWith("..")) {
+		const candidate = resolve(baseDir, bindingsRel);
+		if (existsSync(candidate)) {
+			baseBindingsDisplay = `${baseDirOpt}:${bindingsRel}`;
+			const res = validateBindingsFile(candidate, baseBindingsDisplay);
+			if (!res.ok) {
+				return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("bindings", res.diagnostics)}\n` };
+			}
+			baseBindingsDoc = res.document;
+		}
+	} else if (baseRef && bindingsRel && !bindingsRel.startsWith("..")) {
+		const raw = readGitFileAtRef(proposedDir, baseRef, bindingsRel);
+		if (raw !== undefined) {
+			baseBindingsDisplay = `${baseRef}:${bindingsRel}`;
+			const res = validateBindingsSource(raw, baseBindingsDisplay);
+			if (!res.ok) {
+				return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("bindings", res.diagnostics)}\n` };
+			}
+			baseBindingsDoc = res.document;
+		}
+	}
+
+	const explicitChanged = stringListValue(parsed.values, "changed");
+	const changedFiles =
+		explicitChanged.length > 0
+			? explicitChanged
+			: baseRef
+				? listGitChangedFiles(proposedDir, baseRef)
+				: baseDir
+					? diffDirectoryFiles(baseDir, proposedDir)
+					: [];
+
+	const proposedSourceRev = stringValue(parsed.values, "source-rev") ?? computeSourceRevision(proposedDir).revision;
+
+	let proposedProject: Project | undefined;
+	let baseProject: Project | undefined;
+	let baseCleanup: (() => void) | undefined;
+	let baselineSourceRev: string | undefined;
+
+	try {
+		const proposedRoot = findProjectRoot(proposedDir);
+		if (proposedRoot) {
+			proposedProject = Project.open(proposedRoot);
+			await proposedProject.sync();
+		}
+
+		if (baseRef) {
+			const extracted = extractGitRefToTemp(proposedDir, baseRef);
+			baselineSourceRev = extracted.revision;
+			baseCleanup = extracted.cleanup;
+			baseProject = Project.open(extracted.dir, { create: true });
+			await baseProject.sync();
+		} else if (baseDir) {
+			baselineSourceRev = computeSourceRevision(baseDir).revision;
+			const baseRoot = findProjectRoot(baseDir);
+			if (baseRoot && resolve(baseRoot) === resolve(baseDir)) {
+				baseProject = Project.open(baseRoot);
+				await baseProject.sync();
+			}
+		}
+
+		const report = reviewChange({
+			baseline: {
+				label: baseRef ?? baseDirOpt ?? baseSpecDisplay,
+				spec: baseSpecRes.document,
+				specFile: baseSpecDisplay,
+				specSourceMap: baseSpecRes.sourceMap,
+				bindings: baseBindingsDoc,
+				bindingsFile: baseBindingsDisplay,
+				graph: baseProject?.graph,
+				sourceRevision: baselineSourceRev,
+			},
+			proposed: {
+				label: stringValue(parsed.values, "path") ?? "working-tree",
+				spec: propSpecRes.document,
+				specFile: specInput,
+				specSourceMap: propSpecRes.sourceMap,
+				bindings: propBindingsDoc,
+				bindingsFile: bindingsInput,
+				graph: proposedProject?.graph,
+				sourceRevision: proposedSourceRev,
+				evidence: propEvidenceDoc,
+				evidenceFile: evidenceInput,
+			},
+			changedFiles,
+			declaredScope: stringListValue(parsed.values, "scope"),
+			docs: stringListValue(parsed.values, "doc"),
+			depth,
+		});
+
+		return ok(formatChangeReview(report, maxTokens));
+	} finally {
+		proposedProject?.close();
+		baseProject?.close();
+		baseCleanup?.();
+	}
 }
 
 function formatValidResult(result: SpecValidationSuccess): string {

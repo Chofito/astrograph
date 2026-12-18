@@ -198,7 +198,7 @@ export function validateSpecSource(source: string, file: string): SpecValidation
 		}
 	}
 
-	return { ok: true, file, document, plannedChecks, diagnostics: [] };
+	return { ok: true, file, document, plannedChecks, sourceMap: parsed.sourceMap, diagnostics: [] };
 }
 
 export function validateSpecFile(filePath: string, displayName = filePath): SpecValidationResult {

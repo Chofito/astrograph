@@ -44,6 +44,28 @@ export {
 	validateEvidenceSemantics,
 	validateEvidenceSource,
 } from "./evidence";
+export {
+	type BindingReviewStatus,
+	type CaseReview,
+	type CaseReviewKind,
+	type ChangeReviewCounts,
+	type ChangeReviewInput,
+	type ChangeReviewReport,
+	type DocPointer,
+	diffDirectoryFiles,
+	extractGitRefToTemp,
+	formatChangeReview,
+	listGitChangedFiles,
+	type OperationReview,
+	type ProposedSnapshot,
+	type RemovedBaselineSymbol,
+	type RevisionSnapshot,
+	type RuleReview,
+	readGitFileAtRef,
+	reviewChange,
+	type UnchangedCaller,
+	type UnmappedEntry,
+} from "./review";
 export { SPEC_SCHEMA, SPEC_SCHEMA_VERSION, STABLE_ID_PATTERN, validateSpecSchema } from "./schema";
 export type {
 	DiagnosticStage,

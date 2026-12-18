@@ -14,11 +14,11 @@ an MCP server. Agents can start with signatures and request the source they need
 ## Where this is going
 
 When an agent changes an operation, which decisions should it preserve? Which examples still
-pass? The [roadmap](ROADMAP.md) connects those questions to the code graph. The
-[first milestone](https://github.com/Chofito/astrograph/milestone/1) ships an experimental rule
-validator (`astrograph spec validate <file>`), separate operation-to-symbol bindings
-(`astrograph spec bindings <file>`), and revision-specific evidence checks
-(`astrograph spec check <file>`). Markdown rendering is planned. The graph commands below describe
+pass? The [roadmap](ROADMAP.md) connects those questions to the code graph. The experimental spec
+workflow ships a rule validator (`astrograph spec validate <file>`), separate operation-to-symbol
+bindings (`astrograph spec bindings <file>`), revision-specific evidence checks
+(`astrograph spec check <file>`), and baseline-vs-proposed change review
+(`astrograph spec review <file>`). Markdown rendering is planned. The graph commands below describe
 the current code index.
 
 ## Install
@@ -68,6 +68,7 @@ id from previous output (`#123`). Run `astrograph <command> --help` for each com
 | `spec validate <file>` | Validate an experimental YAML rule spec (no source or index required) |
 | `spec bindings <file>` | Resolve separate operation-to-symbol bindings or reverse-lookup an entry symbol |
 | `spec check <file>` | Compare approved examples against independent, revision-specific observations |
+| `spec review <file>` | Compare an explicit baseline with a proposed revision and report rule/code/evidence drift |
 
 ### MCP
 
@@ -251,6 +252,29 @@ A case passes only when its observation status is `observed`, both revisions mat
 and source revisions, and `actual` matches `expected` canonically. `mismatch` shows expected vs
 actual; `stale`, `missing`, `skipped`, `setup-failed` and `error` can never pass (and `spec check`
 exits `1`).
+
+**Change review (experimental).** Compare an explicit baseline (`--base <git-ref>` or `--base-dir <dir>`)
+against the proposed revision over declared operations without changing the checked-out branch or
+posting results:
+
+```bash
+astrograph spec review specs/rooms.yaml \
+  --base main \
+  --bindings specs/rooms.bindings.yaml \
+  --evidence observations.json \
+  --doc DECISIONS.md
+```
+
+The report is bounded by `--max-tokens` (default `3000`) and grouped by rule and operation:
+
+- Keeps baseline inputs and expectations separately visible with `file:line` sources when the
+  proposed spec, code and tests change together—even when the proposed suite passes.
+- Flags removed baseline cases with their original source and expectation for review.
+- Distinguishes planned work (unbound operations), missing/removed bindings, new unmapped exported
+  entries in declared scope, observed contradictions, stale or missing evidence, and passing cases.
+- Lists affected unchanged callers and candidate tests (reusing `affected`, labeling `[inferred]`
+  edges), removed baseline symbols with their baseline callers, and relevant docs and decisions.
+- Private helper renames and untouched Markdown files generate no drift warnings.
 
 ## How it works
 
