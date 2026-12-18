@@ -15,12 +15,19 @@ in `DECISIONS.md`.
 ```bash
 gh issue list --milestone "First verified rule"
 gh issue list --label agent-ready
-gh issue view 31 --comments
+gh issue view 31 --json title,body,comments,blockedBy,labels,milestone
+gh pr list --search "31 in:body"
 ```
 
 Use **Now** or an issue selected by the owner. Check the issue's dependencies and existing
 PRs before you start. An `agent-ready` label means the scope and tests are clear and there is
-no outstanding blocker. Priority comes from the roadmap.
+no outstanding blocker. Priority comes from the roadmap. Start the first pilot with [#31](https://github.com/Chofito/astrograph/issues/31).
+After it merges, the renderer and external binding can proceed independently.
+
+For any issue, check the latest comments, linked decisions, open prerequisites and competing
+PRs. If a requirement is unclear, record the specific unresolved choice before implementing.
+Use each acceptance checkbox as a review item. Include the reproducer, expected outcome and
+observed result in the PR, especially for failure cases.
 
 ## Writing an issue
 
@@ -42,7 +49,9 @@ Use synthetic or public examples. Keep private source, transcripts and local pat
 
 - **Type** — choose `feature`, `bug`, `chore` or `documentation`.
 - **Area** — select each relevant label from `area:spec`, `area:graph`, `area:evidence`,
-  `area:agents`, `area:eval` and `area:docs`.
+  `area:agents`, `area:eval` and `area:docs` (documentation about Astrograph).
+  Use `area:documents` for retrieval of project documents, `area:mcp` for tool contracts and
+  `area:server` for the optional shared service.
 - **Milestone** — pick the outcome the issue delivers. Use **Later** for unscheduled work.
 - **Dependencies** — use GitHub's blocked-by relationship for prerequisite issues. For an
   unresolved product choice, link the discussion and apply `needs-decision`. Remove it when
@@ -57,3 +66,9 @@ Use synthetic or public examples. Keep private source, transcripts and local pat
    `bun run bench` results for changes on the indexing path.
 4. Describe what changed, why, what you verified and any limits. Link the issue with
    `Closes #N` or `Part of #N`. Call out changes to previously approved expectations separately.
+5. Inspect CI and review feedback on the latest commit. Resolve failures and follow the
+   squash-merge workflow in [AGENTS.md](AGENTS.md). Confirm the linked issue closed only
+   when its full scope shipped.
+6. Check the issues it unblocks. Remove resolved blockers from the active checklist and apply
+   `agent-ready` only after all dependencies and decisions are resolved and tests are clear.
+   Preserve links to the decisions. Leave the next implementation for a separate assignment.

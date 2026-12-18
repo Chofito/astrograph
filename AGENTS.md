@@ -45,7 +45,9 @@ Do not create other documentation files.
    `bun run typecheck` and `bun run check`.
 3. Commit, push, and open the PR with `gh pr create`; write the review in its description (what,
    why, how it was verified) and reference the issue (`Part of #N` / `Closes #N`).
-4. When CI is green, merge with `gh pr merge --squash`.
+4. When CI is green, merge with `gh pr merge --squash`. Confirm the issue state and
+   reassess dependent issues for `agent-ready` as described in [Contributing](CONTRIBUTING.md).
+   Report the PR, checks, remaining limits and next unblocked work.
 
 **Pushing.** `origin` uses the owner's SSH key, which agents usually cannot use. If `git push`
 fails with `Permission denied (publickey)`, push over HTTPS with the GitHub CLI token for that one

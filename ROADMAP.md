@@ -6,7 +6,19 @@ still hold on that revision.
 
 **Today** the local CLI and MCP server answer questions about TypeScript, JavaScript and PHP
 using a graph of declarations and references. [README](README.md) describes what ships.
-The spec, bindings, evidence and review features below are planned.
+The rest of the suite is planned. These are responsibilities within one product.
+
+| Module | Question | Boundary |
+| --- | --- | --- |
+| Code | Where does this apply? | Static references identify candidates. |
+| Documents | Why was this agreed? | Cite an authored passage and detect edits. |
+| Specs | What should happen and what did the test observe? | Compare named examples with independent results for the same revision. |
+| MCP | What does this agent need now? | Share the CLI catalog, budget the answer and let the caller resume. |
+| Server | What can this reader access across projects? | Optional shared deployment. Local CLI and stdio remain offline. |
+
+For example, looking up `rooms.turnover` should surface a failed reschedule, the bound
+entry point and a citation to the policy paragraph. A reviewer can open the exact observation
+or decision later. A generated Markdown view points back to the rule. It cannot corroborate it.
 
 ## What a reviewer should see
 
@@ -51,6 +63,17 @@ No Astrograph dependency, comment or decorator is required in the indexed applic
 
 ## Next
 
+### [Cited documents](https://github.com/Chofito/astrograph/milestone/5)
+
+Start with [source and storage policy](https://github.com/Chofito/astrograph/discussions/43).
+Find the paragraph explaining why Astrograph runs without a daemon in one local query under
+1,000 estimated tokens. Index eligible Markdown and MDX by block, show an excerpt with file,
+lines and digest, and let a new session reopen it. Moving unchanged text should relocate the
+citation. Editing or deleting it should invalidate the old reference. Keep authored decisions
+separate from generated views and allow a rule to cite its rationale.
+
+### Change review
+
 [Change review](https://github.com/Chofito/astrograph/milestone/2) brings the same information
 to both ends of an agent's task.
 
@@ -81,17 +104,36 @@ budget ([#40](https://github.com/Chofito/astrograph/issues/40)).
 - Keep indexing time and peak memory on the reference repositories within 20% of the base branch.
   CI runs the comparison. Measure locally before and after indexing changes.
 
+## Integration milestones
+
+These are proposed outcomes in dependency order. Start work when the relevant issue is
+unblocked and selected. Milestone numbers reflect creation order.
+
+1. **[Unified local MCP](https://github.com/Chofito/astrograph/milestone/6).** On one offline
+   fixture, return a failing case first, its symbol and a decision citation within 800 estimated
+   tokens. Count omitted results and reopen them in a fresh session. Measure cumulative cost
+   separately from the per-call budget.
+2. **[Multi-repository](https://github.com/Chofito/astrograph/milestone/7).** Distinguish
+   repository, branch, revision and uncommitted changes. Switching worktrees must never reuse
+   another revision's evidence. Settle [service identity](https://github.com/Chofito/astrograph/discussions/26)
+   before linking HTTP operations across projects.
+3. **[Shared Server](https://github.com/Chofito/astrograph/milestone/8).** Agree on
+   [trust boundaries](https://github.com/Chofito/astrograph/discussions/44) first. Apply access
+   checks before traversal, ranking and counting. Test two readers, deleted sources and revoked
+   grants before exposing remote tools. Remote connectors inherit these requirements.
+4. **[Extended documents](https://github.com/Chofito/astrograph/milestone/9).** After a
+   [demonstrated task per format](https://github.com/Chofito/astrograph/discussions/45), reopen
+   a PDF page and block or a Word heading and paragraph. Local readers need only the citation
+   contract, independent of Server.
+
 ## Later
 
 The [unscheduled backlog](https://github.com/Chofito/astrograph/milestone/4) includes search
-and resolution gaps, the [web surface](https://github.com/Chofito/astrograph/issues/4) and
-[cross-repository HTTP links](https://github.com/Chofito/astrograph/issues/41). The latter
-depends on [discussion #26](https://github.com/Chofito/astrograph/discussions/26).
+and resolution gaps, the [web surface](https://github.com/Chofito/astrograph/issues/4).
 
 Revisit expressions such as CEL if examples leave important constraints hard to express.
 Consider automatic bindings from API contracts, per-scenario coverage and mutation testing
-after the first pilot. Multiple branches and repositories, additional document formats
-(PDF and Word), more languages, a shared server and a visual portal each need a demonstrated task.
+after the first pilot. More languages, remote connectors and a visual portal each need a demonstrated task.
 Session-wide deduplication, lower memory use and installer comment preservation remain optional
 improvements.
 
