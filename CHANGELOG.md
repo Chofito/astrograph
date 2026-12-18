@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Experimental evidence checks: `astrograph spec check <spec-file> [--evidence <file>] [--path <dir>]`
+  compares approved spec examples against bounded observations supplied by an external test harness,
+  keyed by `(rule, operation, case, specRevision, sourceRevision)`. Reports per-case and
+  per-operation outcomes (`pass`, `mismatch` with expected vs actual, `stale`, `missing`, `skipped`,
+  `setup-failed`, `error`), never treats non-observed or stale results as passing, keeps commands
+  out of specs, and incorporates uncommitted working-tree changes (`git:<HEAD>+dirty:<digest>`) into
+  source revision identity so editing a file without committing invalidates prior observations.
 - Experimental operation bindings: `astrograph spec bindings <spec-file> [--bindings <file>] [--symbol <ref>]`
   resolves a separate, optional YAML mapping from stable operation IDs to path-qualified symbols
   (`path:qualifiedName`) against the current index and supports reverse lookup from an entry point

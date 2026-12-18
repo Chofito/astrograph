@@ -15,10 +15,11 @@ an MCP server. Agents can start with signatures and request the source they need
 
 When an agent changes an operation, which decisions should it preserve? Which examples still
 pass? The [roadmap](ROADMAP.md) connects those questions to the code graph. The
-[first milestone](https://github.com/Chofito/astrograph/milestone/1) starts with an experimental
-rule validator (`astrograph spec validate <file>`) that works before any source files exist, and
-separate operation-to-symbol bindings (`astrograph spec bindings <file>`). Markdown rendering and
-evidence checks are planned. The graph commands below describe the current code index.
+[first milestone](https://github.com/Chofito/astrograph/milestone/1) ships an experimental rule
+validator (`astrograph spec validate <file>`), separate operation-to-symbol bindings
+(`astrograph spec bindings <file>`), and revision-specific evidence checks
+(`astrograph spec check <file>`). Markdown rendering is planned. The graph commands below describe
+the current code index.
 
 ## Install
 
@@ -66,6 +67,7 @@ id from previous output (`#123`). Run `astrograph <command> --help` for each com
 | `install` / `uninstall` | Add or remove Astrograph from Claude Code, Cursor, Codex and opencode |
 | `spec validate <file>` | Validate an experimental YAML rule spec (no source or index required) |
 | `spec bindings <file>` | Resolve separate operation-to-symbol bindings or reverse-lookup an entry symbol |
+| `spec check <file>` | Compare approved examples against independent, revision-specific observations |
 
 ### MCP
 
@@ -222,6 +224,33 @@ Bindings map a stable operation ID to a path-qualified symbol (`path:qualifiedNa
 `src/core/graph.ts:Graph.callers` or `src/Booking.php:App\Booking::create`). SQLite symbol IDs are
 rejected, multiple matches report `ambiguous` with candidate locations instead of guessing, and
 static bindings are never reported as behavioral evidence.
+
+**Evidence checks and revision identity (experimental).** Compare approved spec examples against
+bounded observations produced by an external test harness without executing commands from specs:
+
+```bash
+astrograph spec check test/fixtures/spec/navigation-callers.yaml \
+  --evidence observations.json \
+  --path .
+```
+
+Observations are keyed by `(rule, operation, case)` together with both `specRevision` and
+`sourceRevision`:
+
+- **Spec revision:** `sha256:<digest>` of the canonicalized spec document (independent of YAML
+  comments or formatting; any change to a rule, operation, input or expectation changes it).
+- **Source revision & working-tree changes:**
+  - Clean git repository: `git:<HEAD>` (full commit SHA). Creating or updating `.astrograph/` never
+    dirties the source revision.
+  - Uncommitted working-tree edits (staged, unstaged, deleted, or untracked non-ignored files outside
+    `.astrograph/`): `git:<HEAD>+dirty:<16-hex-digest>` hashed over the sorted dirty paths and their
+    current bytes, so editing any file without committing immediately turns prior observations `stale`.
+  - Outside git (or unborn `HEAD`): `tree:<sha256>` over sorted non-excluded project files.
+
+A case passes only when its observation status is `observed`, both revisions match the current spec
+and source revisions, and `actual` matches `expected` canonically. `mismatch` shows expected vs
+actual; `stale`, `missing`, `skipped`, `setup-failed` and `error` can never pass (and `spec check`
+exits `1`).
 
 ## How it works
 
