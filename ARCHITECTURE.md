@@ -1,7 +1,7 @@
 # Architecture
 
-One package, one binary, one SQLite file per project. This page is the whole design; if it
-disagrees with the code, the code wins and this page gets fixed.
+One package, one binary, one SQLite file per project. This page describes the current
+implementation. The [roadmap](ROADMAP.md) describes planned spec and evidence work.
 
 ```
 src/
@@ -57,7 +57,8 @@ code shown in results is read from disk at query time.
 Qualified names: JS/TS `Class.member` (unique per file), PHP `Ns\Class::member` (global).
 
 The index is a disposable cache. When `SCHEMA_VERSION` in `db.ts` changes, old indexes are
-deleted and rebuilt; there are no migrations. Bump it whenever schema or extraction output changes.
+deleted and rebuilt. There are no migrations. Bump it whenever the schema, extraction output or
+linking output changes. Otherwise a project with unchanged files can retain old resolutions.
 
 ## Resolution
 
@@ -106,7 +107,9 @@ swapping `.js`→`.ts` and `index.*`), the nearest `tsconfig.json`/`jsconfig.jso
   and after changes to the indexing path.
 - **One tool catalog.** A new query is added once in `tools.ts`; it becomes a CLI command and an
   MCP tool.
-- **Output is for agents.** Results are compact text with `path:line` and `#id`s that can be fed
-  back into another call. Every renderer in `format.ts` writes through `Out`, a token-budgeted
-  buffer: content that does not fit is counted and the answer says how to get it (`offset=`,
-  a narrower target, a larger `maxTokens`). Code is line-numbered and cut at line boundaries.
+- **Reference paths are static.** `trace` follows non-type references and can expand a class
+  through any of its members. A path alone cannot establish runtime order, branch selection
+  or whether a caller used a result.
+- **Output is for agents.** Results include `path:line` and temporary `#id`s for follow-up calls.
+  Budgeted renderers use `Out` in `format.ts` to fit lists and line-numbered source into an
+  approximate per-answer budget. Other queries such as `trace` use structural limits.

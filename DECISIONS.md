@@ -7,6 +7,38 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 
 ---
 
+**2026-12-18 — Evaluate changes against independently reviewed examples.**
+*Why:* an agent can update a rule, implementation, test and documentation in one patch and
+still reverse a product decision. Start with named inputs and expected outcomes approved
+before implementation. Keep the baseline visible when a PR changes those outcomes. A test
+runner supplies observations tied to the rule, operation, case and revisions of both spec and
+source. Missing, skipped and stale runs cannot count as passes. Keep project execution
+outside graph queries and commands out of specs. Measure corrections that affected a real
+review alongside the existing navigation metrics.
+*Revisit if:* the [review pilot](https://github.com/Chofito/astrograph/issues/38) finds few
+useful corrections or the cost of maintaining independent examples outweighs their value.
+
+**2026-12-18 — Pilot declarative specs and generated Markdown.**
+*Why:* teams should be able to review examples before a repository has any application code.
+Try a versioned, JSON-compatible subset of YAML with JSON Schema for shape. Check references
+and conflicting examples separately. Keep the reason in human prose. Render a repeatable
+Markdown view from the same data, leaving editorial prose alone. The existing fixed set of
+project documentation still applies. This is a product experiment for consuming projects.
+The first version needs neither a new programming language nor a general expression evaluator.
+*Revisit if:* real rules repeatedly require duplicating cases, consumers already maintain an
+equivalent contract, or a different authoring format makes the same expectations easier to review.
+
+**2026-12-18 — Bind rules at operation boundaries without source annotations.**
+*Why:* a rule may apply to several operations, and a single operation can have many rules.
+Give both stable IDs and keep the optional operation-to-entry-point mapping outside the
+application. Start with a path and qualified symbol. The local graph supplies candidates and
+records uncertainty. An index ID can change on rebuild. A validator may run while its caller
+ignores the result. Check the observable outcome, including side effects, for each example.
+Show compact summaries first and expand by ID so the next agent can recover the decision
+without loading the complete spec collection.
+*Revisit if:* a real project has a more durable identifier, such as an existing API operation
+ID, or mappings break frequently during ordinary refactors.
+
 **2026-10-05 — Every answer has a token budget, and cuts are announced.**
 *Why:* an agent's real cost is context. Every tool takes `maxTokens` with small defaults and
 fits its answer to it; what does not fit is counted with how to get it (`offset=`, narrower
