@@ -10,7 +10,7 @@ src/
   mcp.ts              MCP server (stdio)
   tools.ts            the tool catalog shared by CLI and MCP
   format.ts           plain-text rendering of query results, fitted to token budgets
-  spec/               experimental rule specs: strict YAML subset, JSON Schema, semantic checks
+  spec/               experimental rule specs & bindings: strict YAML subset, JSON Schema, semantic checks, symbol binding resolution
   core/
     project.ts        find/open a project, sync on demand
     scan.ts           which files to index (git ls-files, excludes, size cap)
@@ -24,7 +24,10 @@ src/
 ```
 
 `astrograph spec validate <file>` runs directly on `src/spec/` without opening or creating
-`.astrograph/`.
+`.astrograph/`. `astrograph spec bindings <spec-file>` resolves an optional separate YAML mapping
+from stable operation IDs to path-qualified symbols (`path:qualifiedName`) using strict,
+non-guessing lookup on `Graph` (`resolveStrict`) and supports reverse lookup from an entry point
+to mapped operations and rules without persisting SQLite symbol IDs or touching indexed source.
 
 ## Pipeline
 

@@ -17,14 +17,14 @@ function snapshotDir(dir: string): string[] {
 }
 
 describe("spec validation — valid documents and empty project", () => {
-	test("succeeds in an empty temp directory with no source or index and makes no writes", () => {
+	test("succeeds in an empty temp directory with no source or index and makes no writes", async () => {
 		const emptyProject = mkdtempSync(join(workRoot, "empty-"));
 		const specPath = join(emptyProject, "rooms-turnover.yaml");
 		copyFileSync(VALID_FIXTURE, specPath);
 		const beforeFiles = snapshotDir(emptyProject);
 		const beforeContent = readFileSync(specPath, "utf8");
 
-		const res = runSpec(["validate", "rooms-turnover.yaml"], { cwd: emptyProject });
+		const res = await runSpec(["validate", "rooms-turnover.yaml"], { cwd: emptyProject });
 		const stdout = Bun.stripANSI(res.stdout);
 
 		expect(res.exitCode).toBe(0);
@@ -530,21 +530,21 @@ rules:
 		expect(text).toContain('duplicate key "gapMinutes"');
 	});
 
-	test("handles CLI usage, missing files, and directory paths cleanly", () => {
-		const help = runSpec(["--help"], { cwd: workRoot });
+	test("handles CLI usage, missing files, and directory paths cleanly", async () => {
+		const help = await runSpec(["--help"], { cwd: workRoot });
 		expect(help.exitCode).toBe(0);
 		expect(help.stdout).toContain("validate <file>");
 
-		const missing = runSpec(["validate", "does-not-exist.yaml"], { cwd: workRoot });
+		const missing = await runSpec(["validate", "does-not-exist.yaml"], { cwd: workRoot });
 		expect(missing.exitCode).toBe(1);
 		expect(missing.stderr).toContain("cannot read file");
 
-		const dirErr = runSpec(["validate", "."], { cwd: workRoot });
+		const dirErr = await runSpec(["validate", "."], { cwd: workRoot });
 		expect(dirErr.exitCode).toBe(1);
 		expect(dirErr.stderr).toContain("not a regular file");
 
-		expect(() => runSpec(["validate"], { cwd: workRoot })).toThrow("missing <file>");
-		expect(() => runSpec(["unknown"], { cwd: workRoot })).toThrow('unknown spec subcommand "unknown"');
+		await expect(runSpec(["validate"], { cwd: workRoot })).rejects.toThrow("missing <file>");
+		await expect(runSpec(["unknown"], { cwd: workRoot })).rejects.toThrow('unknown spec subcommand "unknown"');
 	});
 });
 

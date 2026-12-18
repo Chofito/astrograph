@@ -1,0 +1,5 @@
+version: 1
+
+bindings:
+  - operation: navigation.callers
+    symbol: src/core/graph.ts:Graph.callers

@@ -85,7 +85,7 @@ export const SPEC_SCHEMA = {
 	},
 } as const;
 
-const RUNTIME_RESULT_FIELDS = new Set([
+export const RUNTIME_RESULT_FIELDS = new Set([
 	"verified",
 	"status",
 	"evidence",
@@ -107,7 +107,7 @@ const RUNTIME_RESULT_FIELDS = new Set([
 	"checked",
 ]);
 
-const EXPRESSION_OR_COMMAND_FIELDS = new Set([
+export const EXPRESSION_OR_COMMAND_FIELDS = new Set([
 	"expr",
 	"expression",
 	"expressions",

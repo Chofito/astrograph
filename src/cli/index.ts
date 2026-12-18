@@ -28,6 +28,7 @@ Agents
 
 Spec (experimental)
   spec validate <file>    validate a YAML rule spec and report planned cases (no index required)
+  spec bindings <file>    resolve operation-to-symbol bindings or reverse-lookup a symbol
 
 Run \`astrograph <command> --help\` for a command's options.`;
 
@@ -59,7 +60,7 @@ export async function main(argv: string[]): Promise<number> {
 			case "uninstall":
 				return emit(await runUninstall(rest, { cwd: process.cwd() }));
 			case "spec":
-				return emit(runSpec(rest, { cwd: process.cwd() }));
+				return emit(await runSpec(rest, { cwd: process.cwd() }));
 		}
 		const tool = TOOLS.find((t) => t.name === command);
 		if (!tool) throw new CliError(`unknown command "${command}"\n\n${USAGE}`);

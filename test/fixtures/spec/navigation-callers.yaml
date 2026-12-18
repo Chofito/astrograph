@@ -1,0 +1,30 @@
+version: 1
+
+operations:
+  - id: navigation.callers
+    title: Query callers of a symbol
+    description: Returns references that call, instantiate, extend or render the target symbol.
+
+rules:
+  - id: navigation.reexport-alias
+    title: Re-exported alias callers resolve to the original declaration
+    rationale: |
+      When a barrel imports a symbol and re-exports it under an alias, callers using
+      that alias must resolve to the original declaration. An unrelated declaration
+      sharing the same bare name in another file must receive no such caller.
+    operations:
+      - navigation.callers
+    examples:
+      - name: caller via imported-then-re-exported alias resolves to original declaration
+        input:
+          target: src/original.ts:Widget
+        expected:
+          callers:
+            - path: src/consumer.ts
+              symbol: renderPage
+              resolution: exact
+      - name: unrelated same-named declaration receives no caller from alias
+        input:
+          target: src/unrelated.ts:Widget
+        expected:
+          callers: []

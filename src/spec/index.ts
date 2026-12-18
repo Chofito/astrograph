@@ -1,3 +1,24 @@
+export {
+	BINDINGS_SCHEMA,
+	BINDINGS_SCHEMA_VERSION,
+	type BindingEntryStatus,
+	type BindingsDocument,
+	type BindingsResolution,
+	type BindingsValidationFailure,
+	type BindingsValidationResult,
+	type BindingsValidationSuccess,
+	type OperationBinding,
+	type OperationBindingStatus,
+	type OperationBindingSummary,
+	type ResolvedBindingEntry,
+	type ReverseBindingLookup,
+	resolveBindings,
+	reverseLookupBindings,
+	validateBindingsFile,
+	validateBindingsSchema,
+	validateBindingsSemantics,
+	validateBindingsSource,
+} from "./bindings";
 export { SPEC_SCHEMA, SPEC_SCHEMA_VERSION, STABLE_ID_PATTERN, validateSpecSchema } from "./schema";
 export type {
 	DiagnosticStage,

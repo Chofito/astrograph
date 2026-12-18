@@ -36,6 +36,30 @@ export interface Lookup {
 	alternatives: SymbolInfo[];
 }
 
+export interface StrictSymbolResolution {
+	status: "exact" | "ambiguous" | "missing";
+	symbol?: SymbolInfo;
+	candidates: SymbolInfo[];
+	reason?: string;
+}
+
+/**
+ * Splits a path-qualified symbol reference (`src/core/graph.ts:Graph.callers` or
+ * `src/Booking.php:App\Booking::create`) on the first single colon (ignoring PHP `::`).
+ */
+export function splitPathQualifiedSymbol(ref: string): { path: string; symbol: string } | undefined {
+	const text = ref.trim();
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] === ":" && text[i - 1] !== ":" && text[i + 1] !== ":") {
+			return {
+				path: normalizeInputPath(text.slice(0, i)),
+				symbol: text.slice(i + 1).trim(),
+			};
+		}
+	}
+	return undefined;
+}
+
 export interface ImpactEntry {
 	symbol: SymbolInfo;
 	depth: number;
@@ -332,6 +356,132 @@ export class Graph {
 			if (hits.length > 0) return this.best(hits);
 		}
 		return { symbol: undefined, alternatives: this.search({ query: text, limit: 5 }) };
+	}
+
+	/**
+	 * Strict, non-guessing symbol resolution for operation bindings and reverse lookup.
+	 * Never silently picks among multiple matches and never accepts SQLite symbol IDs.
+	 */
+	resolveStrict(ref: string, opts: { requirePath?: boolean } = {}): StrictSymbolResolution {
+		const text = ref.trim();
+		if (!text) return { status: "missing", candidates: [], reason: "empty symbol reference" };
+		if (/^#?\d+$/.test(text)) {
+			return {
+				status: "missing",
+				candidates: [],
+				reason: 'SQLite symbol IDs are not stable references; use "path:qualifiedName"',
+			};
+		}
+
+		const split = splitPathQualifiedSymbol(text);
+		if (split) {
+			const { path, symbol } = split;
+			if (!path || !symbol) {
+				return { status: "missing", candidates: [], reason: `invalid path-qualified symbol "${text}"` };
+			}
+			const exact = this.symbolsWhere(
+				"f.path = ?1 AND s.qualified_name = ?2 ORDER BY f.path, s.start_line, s.id",
+				[path, symbol],
+				20,
+			);
+			if (exact.length === 1) {
+				return { status: "exact", symbol: exact[0], candidates: [] };
+			}
+			if (exact.length > 1) {
+				return {
+					status: "ambiguous",
+					candidates: exact,
+					reason: `multiple symbols match "${path}:${symbol}" in ${path}`,
+				};
+			}
+
+			// Check suffix path matches without silently binding a non-exact path.
+			const suffixHits = this.symbolsWhere(
+				"f.path LIKE ?1 ESCAPE '\\' AND s.qualified_name = ?2 ORDER BY f.path, s.start_line, s.id",
+				[`%/${escapeLike(path)}`, symbol],
+				20,
+			);
+			if (suffixHits.length > 1) {
+				return {
+					status: "ambiguous",
+					candidates: suffixHits,
+					reason: `path "${path}" is not an exact project-relative path and matches ${suffixHits.length} files`,
+				};
+			}
+
+			const candidates: SymbolInfo[] = [];
+			const seenIds = new Set<number>();
+			const pushCandidates = (list: SymbolInfo[]) => {
+				for (const item of list) {
+					if (seenIds.has(item.id)) continue;
+					seenIds.add(item.id);
+					candidates.push(item);
+					if (candidates.length >= 8) break;
+				}
+			};
+			pushCandidates(suffixHits);
+			if (candidates.length < 8) {
+				pushCandidates(
+					this.symbolsWhere("(s.qualified_name = ?1 OR s.name = ?1) ORDER BY f.path, s.start_line, s.id", [symbol], 8),
+				);
+			}
+			if (candidates.length < 8) {
+				const bareName = symbol.includes("::")
+					? (symbol.split("::").pop() ?? symbol)
+					: symbol.includes(".")
+						? (symbol.split(".").pop() ?? symbol)
+						: symbol;
+				if (bareName && bareName !== symbol) {
+					pushCandidates(this.symbolsWhere("s.name = ?1 ORDER BY f.path, s.start_line, s.id", [bareName], 8));
+				}
+			}
+			if (candidates.length < 8) {
+				const inFile = this.fileSymbols(path).filter(
+					(s) => s.kind !== "test" && s.kind !== "suite" && s.kind !== "hook",
+				);
+				pushCandidates(inFile.slice(0, 8));
+			}
+
+			const fileExists =
+				this.db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM files WHERE path = ?1").get(path)?.n ?? 0;
+			const reason =
+				suffixHits.length === 1
+					? `path "${path}" not found at project root; candidate at "${suffixHits[0]?.path}:${suffixHits[0]?.qualifiedName}"`
+					: fileExists > 0
+						? `symbol "${symbol}" not found in ${path}`
+						: `file "${path}" is not in the index`;
+			return { status: "missing", candidates, reason };
+		}
+
+		// Unqualified reference (no single `:` path separator).
+		const matches = this.symbolsWhere(
+			"(s.qualified_name = ?1 OR s.name = ?1) ORDER BY f.path, s.start_line, s.id",
+			[text],
+			20,
+		);
+		if (matches.length > 1) {
+			return {
+				status: "ambiguous",
+				candidates: matches,
+				reason: `"${text}" matches ${matches.length} symbols; qualify with "path:qualifiedName"`,
+			};
+		}
+		if (matches.length === 1) {
+			const only = matches[0] as SymbolInfo;
+			if (opts.requirePath) {
+				return {
+					status: "missing",
+					candidates: matches,
+					reason: `binding "${text}" must be path-qualified (use "${only.path}:${only.qualifiedName}")`,
+				};
+			}
+			return { status: "exact", symbol: only, candidates: [] };
+		}
+		return {
+			status: "missing",
+			candidates: this.search({ query: text, limit: 5 }),
+			reason: `no symbol matches "${text}"`,
+		};
 	}
 
 	callers(symbol: SymbolInfo, limit = 50): Edge[] {
