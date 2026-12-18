@@ -3,6 +3,13 @@ import { Project, type SymbolInfo } from "../core";
 import {
 	type BindingsDocument,
 	type BindingsResolution,
+	type CaseEvaluation,
+	canonicalJson,
+	computeSourceRevision,
+	type EvidenceDocument,
+	type EvidenceEvaluation,
+	evaluateEvidence,
+	type JsonValue,
 	type ResolvedBindingEntry,
 	type ReverseBindingLookup,
 	resolveBindings,
@@ -10,6 +17,7 @@ import {
 	type SpecDiagnostic,
 	type SpecValidationSuccess,
 	validateBindingsFile,
+	validateEvidenceFile,
 	validateSpecFile,
 } from "../spec";
 import {
@@ -31,6 +39,7 @@ Experimental rule specifications and operation bindings.
 Subcommands
   validate <file>         validate a YAML rule spec and report planned cases (no index required)
   bindings <file>         resolve operation-to-symbol bindings or reverse-lookup an entry symbol
+  check <file>            compare approved examples against independent, revision-specific observations
 
 Run \`astrograph spec <subcommand> --help\` for options.`;
 
@@ -51,6 +60,18 @@ Options:
   -s, --symbol <ref>      Reverse lookup from a path-qualified symbol (e.g. src/core/graph.ts:Graph.callers)
   -p, --path <dir>        Project directory (default: nearest indexed parent of cwd)`;
 
+const CHECK_USAGE = `Usage: astrograph spec check <spec-file> [options]
+
+Compare approved examples in a rule spec against independent, revision-specific
+observations produced by an external test harness. Never executes commands from
+specs and never modifies project files. Exits 0 only when every case passes on
+the current spec and source revisions.
+
+Options:
+  -e, --evidence <file>   Observation evidence file (JSON or YAML; omit to report all cases missing)
+  -p, --path <dir>        Project directory for source revision identity (default: cwd)
+      --source-rev <rev>  Explicit source revision string (overrides computed revision)`;
+
 export async function runSpec(args: string[], ctx: CliContext): Promise<CliRunResult> {
 	const [subcommand, ...rest] = args;
 	if (!subcommand || subcommand === "--help" || subcommand === "-h" || subcommand === "help") {
@@ -61,6 +82,9 @@ export async function runSpec(args: string[], ctx: CliContext): Promise<CliRunRe
 	}
 	if (subcommand === "bindings") {
 		return await runSpecBindings(rest, ctx);
+	}
+	if (subcommand === "check") {
+		return runSpecCheck(rest, ctx);
 	}
 	throw new CliError(`unknown spec subcommand "${subcommand}"\n\n${SPEC_USAGE}`);
 }
@@ -168,6 +192,66 @@ async function runSpecBindings(args: string[], ctx: CliContext): Promise<CliRunR
 	} finally {
 		project.close();
 	}
+}
+
+function runSpecCheck(args: string[], ctx: CliContext): CliRunResult {
+	const parsed = parseCommandArgs(args, {
+		help: { type: "boolean", short: "h" },
+		evidence: { type: "string", short: "e" },
+		path: { type: "string", short: "p" },
+		"source-rev": { type: "string" },
+	});
+	if (booleanValue(parsed.values, "help")) return ok(CHECK_USAGE);
+
+	if (parsed.positionals.length === 0) {
+		throw new CliError(`missing <spec-file>\n\n${CHECK_USAGE}`);
+	}
+	if (parsed.positionals.length > 1) {
+		throw new CliError(`unexpected argument "${parsed.positionals[1]}"\n\n${CHECK_USAGE}`);
+	}
+
+	const specInput = parsed.positionals[0] as string;
+	const specResult = validateSpecFile(resolve(ctx.cwd, specInput), specInput);
+	if (!specResult.ok) {
+		return {
+			exitCode: 1,
+			stdout: "",
+			stderr: `${formatInvalidResult("spec", specResult.diagnostics)}\n`,
+		};
+	}
+
+	const evidenceInput = stringValue(parsed.values, "evidence");
+	let evidenceDoc: EvidenceDocument | undefined;
+	if (evidenceInput !== undefined) {
+		const evidenceResult = validateEvidenceFile(resolve(ctx.cwd, evidenceInput), evidenceInput);
+		if (!evidenceResult.ok) {
+			return {
+				exitCode: 1,
+				stdout: "",
+				stderr: `${formatInvalidResult("evidence", evidenceResult.diagnostics)}\n`,
+			};
+		}
+		evidenceDoc = evidenceResult.document;
+	}
+
+	const explicitSourceRev = stringValue(parsed.values, "source-rev");
+	const projectPath = stringValue(parsed.values, "path");
+	const sourceRevision =
+		explicitSourceRev ?? computeSourceRevision(projectPath ? resolve(ctx.cwd, projectPath) : ctx.cwd).revision;
+
+	const evaluation = evaluateEvidence({
+		spec: specResult.document,
+		specFile: specInput,
+		sourceRevision,
+		evidence: evidenceDoc,
+		evidenceFile: evidenceInput,
+	});
+
+	return {
+		exitCode: evaluation.passed ? 0 : 1,
+		stdout: `${formatEvidenceEvaluation(evaluation)}\n`,
+		stderr: "",
+	};
 }
 
 function formatValidResult(result: SpecValidationSuccess): string {
@@ -300,7 +384,82 @@ function formatSymbolLocation(sym: SymbolInfo): string {
 	return `${sym.path}:${sym.qualifiedName} (${sym.kind}, ${sym.path}:${sym.startLine}-${sym.endLine})`;
 }
 
-function formatInvalidResult(kind: "spec" | "bindings", diagnostics: SpecDiagnostic[]): string {
+function formatEvidenceEvaluation(ev: EvidenceEvaluation): string {
+	const source = ev.evidenceFile
+		? `${ev.specFile ?? "spec"} + ${ev.evidenceFile}`
+		: `${ev.specFile ?? "spec"} (no evidence file)`;
+	const badge = ev.passed ? style.success("✓") : style.error("✗");
+	const c = ev.counts;
+	const summaryParts = [
+		`${c.pass} pass`,
+		`${c.mismatch} mismatch`,
+		`${c.stale} stale`,
+		`${c.missing} missing`,
+		...(c.skipped > 0 ? [`${c.skipped} skipped`] : []),
+		...(c["setup-failed"] > 0 ? [`${c["setup-failed"]} setup-failed`] : []),
+		...(c.error > 0 ? [`${c.error} error`] : []),
+	];
+
+	const lines = [
+		`${badge} check — ${source}`,
+		style.dim(`  ${summaryParts.join(" · ")}`),
+		style.dim(`  spec revision:   ${ev.specRevision}`),
+		style.dim(`  source revision: ${ev.sourceRevision}`),
+	];
+
+	for (const op of ev.operations) {
+		const opTotal = op.cases.length;
+		const opState =
+			opTotal === 0
+				? "no cases"
+				: op.counts.pass === opTotal
+					? `${op.counts.pass}/${opTotal} pass`
+					: `${op.counts.pass}/${opTotal} pass (${opTotal - op.counts.pass} not passing)`;
+		lines.push("");
+		lines.push(`operation ${style.bold(op.operation)} — ${op.title} [${opState}]`);
+		for (const item of op.cases) {
+			lines.push(...formatCaseLines(item));
+		}
+	}
+
+	if (ev.unmatchedObservations.length > 0) {
+		lines.push("");
+		lines.push(`unmatched observations (${ev.unmatchedObservations.length}):`);
+		for (const obs of ev.unmatchedObservations) {
+			lines.push(`  ${symbols.bullet} ${obs.rule} / ${obs.operation} / ${obs.case} [${obs.status}]`);
+		}
+	}
+
+	return lines.join("\n");
+}
+
+function formatCaseLines(item: CaseEvaluation): string[] {
+	const lines = [`  ${symbols.bullet} [${item.outcome}] ${item.ruleId} · ${item.caseName}`];
+	if (item.source) lines.push(`    source: ${item.source}`);
+	if (item.outcome === "mismatch") {
+		lines.push(`    expected: ${boundedJson(item.expected)}`);
+		lines.push(`    actual:   ${item.actual !== undefined ? boundedJson(item.actual) : "(none)"}`);
+	} else if (item.outcome === "stale") {
+		if (item.staleReasons?.includes("spec-revision")) {
+			lines.push(`    spec revision:   current=${item.specRevision} observed=${item.observedSpecRevision ?? "(none)"}`);
+		}
+		if (item.staleReasons?.includes("source-revision")) {
+			lines.push(
+				`    source revision: current=${item.sourceRevision} observed=${item.observedSourceRevision ?? "(none)"}`,
+			);
+		}
+	} else if (item.outcome !== "pass" && item.message) {
+		lines.push(`    detail: ${item.message}`);
+	}
+	return lines;
+}
+
+function boundedJson(value: JsonValue, maxChars = 240): string {
+	const raw = canonicalJson(value);
+	return raw.length <= maxChars ? raw : `${raw.slice(0, maxChars - 1)}…`;
+}
+
+function formatInvalidResult(kind: "spec" | "bindings" | "evidence", diagnostics: SpecDiagnostic[]): string {
 	const header = `${style.error("error:")} ${kind} validation failed (${plural(diagnostics.length, "error")})`;
 	const lines = [header];
 	for (const d of diagnostics) {

@@ -10,7 +10,7 @@ src/
   mcp.ts              MCP server (stdio)
   tools.ts            the tool catalog shared by CLI and MCP
   format.ts           plain-text rendering of query results, fitted to token budgets
-  spec/               experimental rule specs & bindings: strict YAML subset, JSON Schema, semantic checks, symbol binding resolution
+  spec/               experimental rule specs, bindings & evidence: strict YAML subset, JSON Schema, semantic checks, symbol bindings, revision-specific observation checks
   core/
     project.ts        find/open a project, sync on demand
     scan.ts           which files to index (git ls-files, excludes, size cap)
@@ -28,6 +28,11 @@ src/
 from stable operation IDs to path-qualified symbols (`path:qualifiedName`) using strict,
 non-guessing lookup on `Graph` (`resolveStrict`) and supports reverse lookup from an entry point
 to mapped operations and rules without persisting SQLite symbol IDs or touching indexed source.
+`astrograph spec check <spec-file>` compares approved examples against bounded, external
+observations keyed by `(rule, operation, case, specRevision, sourceRevision)`. Spec revisions hash
+canonicalized spec JSON (`sha256:<hex>`). Source revisions use `git:<HEAD>` on a clean git tree,
+`git:<HEAD>+dirty:<16-hex>` when tracked/untracked files outside `.astrograph/` have uncommitted
+changes, or `tree:<sha256>` outside git — ensuring uncommitted edits invalidate prior observations.
 
 ## Pipeline
 

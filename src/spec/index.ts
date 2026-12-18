@@ -19,6 +19,31 @@ export {
 	validateBindingsSemantics,
 	validateBindingsSource,
 } from "./bindings";
+export {
+	type CaseEvaluation,
+	type CaseOutcome,
+	computeSourceRevision,
+	computeSpecRevision,
+	EVIDENCE_SCHEMA,
+	EVIDENCE_SCHEMA_VERSION,
+	type EvidenceDocument,
+	type EvidenceEvaluation,
+	type EvidenceValidationFailure,
+	type EvidenceValidationResult,
+	type EvidenceValidationSuccess,
+	evaluateEvidence,
+	MAX_OBSERVATION_BYTES,
+	type ObservationRecord,
+	type ObservationStatus,
+	type OperationEvidenceSummary,
+	type OutcomeCounts,
+	type SourceRevisionInfo,
+	type StaleReason,
+	validateEvidenceFile,
+	validateEvidenceSchema,
+	validateEvidenceSemantics,
+	validateEvidenceSource,
+} from "./evidence";
 export { SPEC_SCHEMA, SPEC_SCHEMA_VERSION, STABLE_ID_PATTERN, validateSpecSchema } from "./schema";
 export type {
 	DiagnosticStage,
