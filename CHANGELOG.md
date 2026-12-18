@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Experimental operation bindings: `astrograph spec bindings <spec-file> [--bindings <file>] [--symbol <ref>]`
+  resolves a separate, optional YAML mapping from stable operation IDs to path-qualified symbols
+  (`path:qualifiedName`) against the current index and supports reverse lookup from an entry point
+  to all mapped operations and rules. Reports `bound`, `unbound`, `missing`, and `ambiguous`
+  explicitly with candidate locations, rejects persisted SQLite symbol IDs, never silently guesses
+  among duplicate bare names, and labels bindings as static links with no behavioral evidence.
 - New `affected <files...>` CLI command and `astrograph_affected` MCP tool: given one or more
   changed files, returns a bounded summary and paginated list of deduplicated dependents, named
   candidate tests, inferred paths, shared setup hooks/file setup, and dynamic/unsupported test

@@ -16,9 +16,9 @@ an MCP server. Agents can start with signatures and request the source they need
 When an agent changes an operation, which decisions should it preserve? Which examples still
 pass? The [roadmap](ROADMAP.md) connects those questions to the code graph. The
 [first milestone](https://github.com/Chofito/astrograph/milestone/1) starts with an experimental
-rule validator (`astrograph spec validate <file>`) that works before any source files exist.
-Markdown rendering, operation bindings and evidence checks are planned. The graph commands below
-describe the current code index.
+rule validator (`astrograph spec validate <file>`) that works before any source files exist, and
+separate operation-to-symbol bindings (`astrograph spec bindings <file>`). Markdown rendering and
+evidence checks are planned. The graph commands below describe the current code index.
 
 ## Install
 
@@ -65,6 +65,7 @@ id from previous output (`#123`). Run `astrograph <command> --help` for each com
 | `serve --mcp` | Run the MCP server over stdio (what agent hosts launch) |
 | `install` / `uninstall` | Add or remove Astrograph from Claude Code, Cursor, Codex and opencode |
 | `spec validate <file>` | Validate an experimental YAML rule spec (no source or index required) |
+| `spec bindings <file>` | Resolve separate operation-to-symbol bindings or reverse-lookup an entry symbol |
 
 ### MCP
 
@@ -204,6 +205,23 @@ and implicit non-JSON values (`yes`/`no`/`on`/`off`/`y`/`n`, `True`/`False`, `~`
 nulls, unquoted ISO dates/timestamps, `.inf`/`.nan`, hex/octal/leading-zero/underscored/sexagesimal
 numbers). Quote strings explicitly when you mean literal text such as `"14"`, `"yes"` or
 `"2026-12-18"`.
+
+**Operation bindings (experimental).** Keep operation-to-entry-point mappings in a separate YAML
+file so refactors never require editing business rules and application code needs no annotations:
+
+```bash
+astrograph spec bindings test/fixtures/spec/navigation-callers.yaml          # inspect unbound operations (no index needed)
+astrograph spec bindings test/fixtures/spec/navigation-callers.yaml \
+  --bindings test/fixtures/spec/navigation-callers.bindings.yaml             # resolve bindings against the index
+astrograph spec bindings test/fixtures/spec/navigation-callers.yaml \
+  --bindings test/fixtures/spec/navigation-callers.bindings.yaml \
+  --symbol src/core/graph.ts:Graph.callers                                   # reverse lookup from entry symbol
+```
+
+Bindings map a stable operation ID to a path-qualified symbol (`path:qualifiedName`, e.g.
+`src/core/graph.ts:Graph.callers` or `src/Booking.php:App\Booking::create`). SQLite symbol IDs are
+rejected, multiple matches report `ambiguous` with candidate locations instead of guessing, and
+static bindings are never reported as behavioral evidence.
 
 ## How it works
 
