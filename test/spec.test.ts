@@ -25,16 +25,17 @@ describe("spec validation — valid documents and empty project", () => {
 		const beforeContent = readFileSync(specPath, "utf8");
 
 		const res = runSpec(["validate", "rooms-turnover.yaml"], { cwd: emptyProject });
+		const stdout = Bun.stripANSI(res.stdout);
 
 		expect(res.exitCode).toBe(0);
 		expect(res.stderr).toBe("");
-		expect(res.stdout).toContain("rooms-turnover.yaml (spec v1) — valid");
-		expect(res.stdout).toContain("2 operations · 1 rule · 3 examples · 6 planned checks · no implementation evidence");
-		expect(res.stdout).toContain("rule rooms.turnover — Minimum 15-minute room turnover");
-		expect(res.stdout).toContain("14 minutes between bookings is rejected [rooms.create, rooms.reschedule]");
-		expect(res.stdout).toContain("exactly 15 minutes between bookings is allowed [rooms.create, rooms.reschedule]");
-		expect(res.stdout).toContain("16 minutes between bookings is allowed [rooms.create, rooms.reschedule]");
-		expect(res.stdout).toContain("planned, no evidence");
+		expect(stdout).toContain("rooms-turnover.yaml (spec v1) — valid");
+		expect(stdout).toContain("2 operations · 1 rule · 3 examples · 6 planned checks · no implementation evidence");
+		expect(stdout).toContain("rule rooms.turnover — Minimum 15-minute room turnover");
+		expect(stdout).toContain("14 minutes between bookings is rejected [rooms.create, rooms.reschedule]");
+		expect(stdout).toContain("exactly 15 minutes between bookings is allowed [rooms.create, rooms.reschedule]");
+		expect(stdout).toContain("16 minutes between bookings is allowed [rooms.create, rooms.reschedule]");
+		expect(stdout).toContain("planned, no evidence");
 
 		// Strictly read-only: no .astrograph/ or other files written to the input directory.
 		expect(snapshotDir(emptyProject)).toEqual(beforeFiles);
