@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `context` now shows a signature or reports an omission when a source block exceeds the
+  remaining token budget ([#40](https://github.com/Chofito/astrograph/issues/40)).
 - Experimental change review: `astrograph spec review <spec-file> --base <ref>|--base-dir <dir>`
   compares an explicit baseline against a proposed revision over declared operations, reusing
   `affected`, operation bindings, and revision-specific observations to produce a local,

@@ -367,22 +367,20 @@ export function formatContext(task: string, entries: ContextEntry[], maxTokens: 
 	if (entries.length === 0)
 		return `No indexed symbols relate to "${task}". Try astrograph_search with a specific name.`;
 	const out = new Out(maxTokens).add(`Context for "${task}" — ${entries.length} symbol(s), most relevant first:`);
-	const signatureOnly: SymbolInfo[] = [];
+	const skipped: SymbolInfo[] = [];
 	entries.forEach((e, i) => {
 		const head = [`## ${symbolLine(e.symbol)}  (lines ${e.symbol.startLine}-${e.symbol.endLine})`];
 		if (e.callers.length > 0) head.push(`called by: ${e.callers.join(", ")}`);
 		if (e.callees.length > 0) head.push(`calls: ${e.callees.join(", ")}`);
 		// Keep ~60 tokens per remaining entry so later symbols still get a header.
 		const room = out.left - estimateTokens(head.join("\n")) - 60 * (entries.length - i - 1);
-		if (e.code && room >= 120) {
-			out.fit(["", ...head, codeBlock(e.symbol, e.code, room)].join("\n"));
-		} else if (!out.fit(["", ...head, `signature: ${e.symbol.signature}`].join("\n"))) {
-			signatureOnly.push(e.symbol);
-		}
+		// A long first line or a truncation notice can push the block past the budget.
+		if (e.code && room >= 120 && out.fit(["", ...head, codeBlock(e.symbol, e.code, room)].join("\n"))) return;
+		if (!out.fit(["", ...head, `signature: ${e.symbol.signature}`].join("\n"))) skipped.push(e.symbol);
 	});
-	if (signatureOnly.length > 0) {
+	if (skipped.length > 0) {
 		out.add("", `Budget reached; also relevant (raise maxTokens or use astrograph_node):`);
-		listSymbols(out, signatureOnly);
+		listSymbols(out, skipped);
 	}
 	return out.toString();
 }
