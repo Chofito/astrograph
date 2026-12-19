@@ -27,7 +27,7 @@ directory) and re-sync changed files before answering. Options accept `--kebab-c
 | `callees <symbol>` | `--limit`, `--offset`, `--include-external` | What the symbol (or a class's members) calls. |
 | `impact <symbol>` | `--depth`, `--limit`, `--offset` | Everything that transitively depends on the symbol. |
 | `affected <files...>` | `--depth`, `--limit`, `--offset` | Deduplicated dependents, candidate tests, shared setup and fallbacks for changed files. |
-| `trace <from> <to>` | `--max-depth` | The shortest call path between two symbols. |
+| `trace <from> <to>` | `--max-depth` | The shortest static reference path. Each hop shows the reference location and names the member when expanding a class. |
 | `explore <terms…>` | `--max-files` | Source blocks for every matching symbol, grouped by file. |
 | `files [dir]` | `--pattern`, `--format tree\|flat\|grouped`, `--max-depth` | Indexed files with symbol counts and parse errors. |
 | `status` | | Counts, resolution quality, parse failures. |

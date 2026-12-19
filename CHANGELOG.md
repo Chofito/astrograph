@@ -45,6 +45,8 @@
 - JS/TS: barrels that import a name and export it on its own line (`import { User } from
   "./user"; export { User }`) now resolve. References through them used to stay unresolved. The
   index is rebuilt on first use.
+- `trace` now shows the correct file and line for each reference, including single-hop paths,
+  and names the member when a class reaches the next symbol through that member.
 
 ## 0.2.2 — 2026-10-14
 
