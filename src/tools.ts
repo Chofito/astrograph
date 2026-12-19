@@ -276,7 +276,7 @@ export const TOOLS: Tool[] = [
 	{
 		name: "trace",
 		title: "Astrograph Trace",
-		description: "How one symbol reaches another through calls (shortest path).",
+		description: "Shortest static reference path between two symbols, with the source location of each hop.",
 		params: {
 			from: { type: "string", description: "Starting symbol.", required: true, positional: true },
 			to: { type: "string", description: "Destination symbol.", required: true, positional: true },

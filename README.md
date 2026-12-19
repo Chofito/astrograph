@@ -46,7 +46,7 @@ astrograph callers CartService.addItem
 astrograph callees CheckoutController
 astrograph impact "App\Models\Order::total"       # transitive dependents, before you edit
 astrograph affected src/checkout/cart.ts src/lib/format.ts # dependents, candidate tests, shared setup & fallbacks
-astrograph trace CheckoutPage PaymentGateway.charge
+astrograph trace CheckoutPage PaymentGateway.charge # static path with each reference location
 astrograph outline src/checkout/cart.ts          # signatures + line ranges, no bodies
 astrograph node OrderRepository --include-code
 astrograph explore cart coupon discount           # source blocks grouped by file
