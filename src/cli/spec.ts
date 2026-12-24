@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { findProjectRoot, Project, type SymbolInfo } from "../core";
 import {
@@ -18,6 +18,7 @@ import {
 	type ResolvedBindingEntry,
 	type ReverseBindingLookup,
 	readGitFileAtRef,
+	renderSpecMarkdown,
 	resolveBindings,
 	reverseLookupBindings,
 	reviewChange,
@@ -48,6 +49,7 @@ Experimental rule specifications and operation bindings.
 
 Subcommands
   validate <file>         validate a YAML rule spec and report planned cases (no index required)
+  render <file>           print a Markdown view of planned examples or check it against a file
   bindings <file>         resolve operation-to-symbol bindings or reverse-lookup an entry symbol
   check <file>            compare approved examples against independent, revision-specific observations
   review <file>           compare an explicit baseline with a proposed revision and report drift
@@ -59,6 +61,13 @@ const VALIDATE_USAGE = `Usage: astrograph spec validate <file>
 Validate a versioned YAML rule spec (JSON-compatible subset) without requiring
 source files, an index, or network access. Reports planned cases with no
 implementation evidence and never writes to disk.`;
+
+const RENDER_USAGE = `Usage: astrograph spec render <file> [--check <markdown-file>]
+
+Validate the spec and print Markdown to stdout without running examples or writing files.
+
+Options:
+  --check <markdown-file>   Compare instead of printing. Exit 1 on a difference or read error.`;
 
 const BINDINGS_USAGE = `Usage: astrograph spec bindings <spec-file> [options]
 
@@ -113,6 +122,9 @@ export async function runSpec(args: string[], ctx: CliContext): Promise<CliRunRe
 	if (subcommand === "validate") {
 		return runSpecValidate(rest, ctx);
 	}
+	if (subcommand === "render") {
+		return runSpecRender(rest, ctx);
+	}
 	if (subcommand === "bindings") {
 		return await runSpecBindings(rest, ctx);
 	}
@@ -148,6 +160,47 @@ function runSpecValidate(args: string[], ctx: CliContext): CliRunResult {
 		exitCode: 1,
 		stdout: "",
 		stderr: `${formatInvalidResult("spec", result.diagnostics)}\n`,
+	};
+}
+
+function runSpecRender(args: string[], ctx: CliContext): CliRunResult {
+	const { values, positionals } = parseCommandArgs(args, {
+		help: { type: "boolean", short: "h" },
+		check: { type: "string" },
+	});
+	if (booleanValue(values, "help")) return ok(RENDER_USAGE);
+	const [input, extra] = positionals;
+	if (input === undefined) throw new CliError(`missing <file>\n\n${RENDER_USAGE}`);
+	if (extra !== undefined) throw new CliError(`unexpected argument "${extra}"\n\n${RENDER_USAGE}`);
+
+	const result = validateSpecFile(resolve(ctx.cwd, input), input);
+	if (!result.ok) {
+		return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("spec", result.diagnostics)}\n` };
+	}
+
+	const markdown = renderSpecMarkdown(result.document);
+	const check = stringValue(values, "check");
+	if (check === undefined) return ok(markdown);
+
+	let current: string;
+	try {
+		const path = resolve(ctx.cwd, check);
+		if (!statSync(path).isFile()) throw new Error("path is not a regular file");
+		current = readFileSync(path, "utf8");
+	} catch (error) {
+		throw new CliError(`cannot read "${check}": ${error instanceof Error ? error.message : String(error)}`);
+	}
+	if (current === markdown) return ok();
+
+	const before = current.split("\n");
+	const after = markdown.split("\n");
+	let line = 0;
+	while (line < before.length && before[line] === after[line]) line++;
+	const show = (row: string | undefined) => row?.replaceAll("\r", "\\r") ?? "(end of file)";
+	return {
+		exitCode: 1,
+		stdout: "",
+		stderr: `${check}:${line + 1} differs from the rendered spec\n- ${show(before[line])}\n+ ${show(after[line])}\n`,
 	};
 }
 

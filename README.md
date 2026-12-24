@@ -18,8 +18,8 @@ pass? The [roadmap](ROADMAP.md) connects those questions to the code graph. The 
 workflow ships a rule validator (`astrograph spec validate <file>`), separate operation-to-symbol
 bindings (`astrograph spec bindings <file>`), revision-specific evidence checks
 (`astrograph spec check <file>`), and baseline-vs-proposed change review
-(`astrograph spec review <file>`). Markdown rendering is planned. The graph commands below describe
-the current code index.
+(`astrograph spec review <file>`). Use `astrograph spec render <file>` for a Markdown view of the
+approved examples. The graph commands below describe the current code index.
 
 ## Install
 
@@ -66,6 +66,7 @@ id from previous output (`#123`). Run `astrograph <command> --help` for each com
 | `serve --mcp` | Run the MCP server over stdio (what agent hosts launch) |
 | `install` / `uninstall` | Add or remove Astrograph from Claude Code, Cursor, Codex and opencode |
 | `spec validate <file>` | Validate an experimental YAML rule spec (no source or index required) |
+| `spec render <file> [--check <markdown-file>]` | Print planned examples as Markdown or check a saved copy for drift |
 | `spec bindings <file>` | Resolve separate operation-to-symbol bindings or reverse-lookup an entry symbol |
 | `spec check <file>` | Compare approved examples against independent, revision-specific observations |
 | `spec review <file>` | Compare an explicit baseline with a proposed revision and report rule/code/evidence drift |
@@ -208,6 +209,23 @@ and implicit non-JSON values (`yes`/`no`/`on`/`off`/`y`/`n`, `True`/`False`, `~`
 nulls, unquoted ISO dates/timestamps, `.inf`/`.nan`, hex/octal/leading-zero/underscored/sexagesimal
 numbers). Quote strings explicitly when you mean literal text such as `"14"`, `"yes"` or
 `"2026-12-18"`.
+
+**Reviewing planned examples.** Render the same validated YAML as Markdown, then check a saved
+copy in CI. Redirect stdout only to a dedicated generated file. Keep authored decisions separate.
+
+```bash
+astrograph spec render rooms-turnover.yaml > rooms-turnover.md
+astrograph spec render rooms-turnover.yaml --check rooms-turnover.md
+```
+
+Each row shows the input and expected result. For instance, changing the expected outcome at
+exactly 15 minutes changes one row. `All` refers to every operation listed for that rule.
+The first line marks the view as generated and lists the sorted source rule IDs
+(`<!-- astrograph:generated rules=rooms.turnover -->`). The view contains no test observations.
+
+`--check` reads both files without writing either. An exact match (including LF line endings
+and the final newline) exits `0` silently. A stale file exits `1` and shows the first differing
+line on stderr, with `-` for the saved row and `+` for the rendered row.
 
 **Operation bindings (experimental).** Keep operation-to-entry-point mappings in a separate YAML
 file so refactors never require editing business rules and application code needs no annotations:

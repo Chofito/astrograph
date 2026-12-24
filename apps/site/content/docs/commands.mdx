@@ -53,10 +53,15 @@ from earlier output (`#123`).
 | Command | What it does |
 |---|---|
 | `astrograph spec validate <file>` | Validate a v1 YAML rule spec (JSON-compatible subset) and list planned cases with no implementation evidence. |
+| `astrograph spec render <file> [--check <markdown-file>]` | Print a Markdown table of planned inputs and expectations, or check a saved view for changes. |
 
 `spec validate` requires no source files, `.astrograph/` index or network access, and never writes
 to disk. It exits `0` on a valid document and `1` with `file:line:col` diagnostics on stderr when
 YAML subset, JSON Schema, or semantic checks fail.
+
+`spec render` validates the spec before printing. It never runs the examples or writes files.
+With `--check`, an exact match exits `0` silently. A stale view exits `1` and shows the first
+differing line on stderr. Keep generated views separate from authored decisions.
 
 ## Configuration
 

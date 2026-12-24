@@ -3,7 +3,7 @@ import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runSpec } from "../src/cli/spec";
-import { canonicalJson, SPEC_SCHEMA, validateSpecSource } from "../src/spec";
+import { canonicalJson, renderSpecMarkdown, SPEC_SCHEMA, validateSpecSource } from "../src/spec";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const VALID_FIXTURE = join(REPO_ROOT, "test/fixtures/spec/rooms-turnover.yaml");
@@ -548,7 +548,22 @@ rules:
 	});
 });
 
-describe("compiled binary — spec validate end-to-end", () => {
+test("Markdown identifies every source rule and keeps JSON strings inside one cell", () => {
+	const result = validateSpecSource(readFileSync(VALID_FIXTURE, "utf8"), "rooms.yaml");
+	if (!result.ok) throw new Error("invalid room fixture");
+	result.document.rules.push({
+		id: "rooms.label",
+		title: "Room label",
+		rationale: "Preserve the display name.",
+		operations: ["rooms.create"],
+		examples: [{ name: "label", input: { name: "A|`B`\nC" }, expected: "A|B" }],
+	});
+	const output = renderSpecMarkdown(result.document);
+	expect(output.split("\n")[0]).toBe("<!-- astrograph:generated rules=rooms.label,rooms.turnover -->");
+	expect(output).toContain('| label | All | ``{"name":"A\\|`B`\\nC"}`` | `"A\\|B"` |');
+});
+
+describe("compiled binary — spec validate and render end-to-end", () => {
 	const binPath = join(workRoot, process.platform === "win32" ? "astrograph.exe" : "astrograph");
 
 	beforeAll(() => {
@@ -570,6 +585,89 @@ describe("compiled binary — spec validate end-to-end", () => {
 			stderr: proc.stderr.toString(),
 		};
 	}
+
+	test("spec render preserves the room boundaries and is independent of the checkout", () => {
+		const source = readFileSync(VALID_FIXTURE, "utf8")
+			.replace("14 minutes between bookings is rejected", '"Café | 14 minutes\\nis rejected"')
+			.replace(
+				"16 minutes between bookings is allowed",
+				"16 minutes between bookings is allowed\n        operation: rooms.create",
+			);
+		const expected = [
+			"<!-- astrograph:generated rules=rooms.turnover -->",
+			"",
+			"# Rule specifications",
+			"",
+			"Planned examples only. No implementation evidence.",
+			"",
+			"## `rooms.turnover` — Minimum 15-minute room turnover",
+			"",
+			"**Rationale** Rooms need at least 15 minutes between consecutive reservations so staff<br>can reset the space. Rejecting a shorter gap must leave the calendar unchanged.",
+			"",
+			"**Operations**",
+			"",
+			"- `rooms.create` — Create a room booking",
+			"- `rooms.reschedule` — Reschedule a room booking",
+			"",
+			"| Example | Operation | Input | Expected |",
+			"| --- | --- | --- | --- |",
+			'| Café \\| 14 minutes<br>is rejected | All | `{"gapMinutes":14}` | `{"allowed":false,"calendarChanged":false}` |',
+			'| exactly 15 minutes between bookings is allowed | All | `{"gapMinutes":15}` | `{"allowed":true,"calendarChanged":true}` |',
+			'| 16 minutes between bookings is allowed | `rooms.create` | `{"gapMinutes":16}` | `{"allowed":true,"calendarChanged":true}` |',
+			"",
+		].join("\n");
+
+		for (const name of ["rooms.yaml", "moved.yaml"]) {
+			const dir = mkdtempSync(join(workRoot, "render-"));
+			writeFileSync(join(dir, name), source);
+			const result = runCompiled(["spec", "render", name], dir);
+			expect(result).toEqual({ exitCode: 0, stdout: expected, stderr: "" });
+			expect(snapshotDir(dir)).toEqual([name]);
+		}
+	});
+
+	test("spec render --check shows a changed expectation at 15 minutes and leaves both files alone", () => {
+		const dir = mkdtempSync(join(workRoot, "compare-"));
+		const yaml = join(dir, "rooms.yaml");
+		const markdown = join(dir, "rooms.md");
+		const source = readFileSync(VALID_FIXTURE, "utf8");
+		writeFileSync(yaml, source);
+		const args = ["spec", "render", "rooms.yaml"];
+		const original = runCompiled(args, dir);
+		expect(original.exitCode).toBe(0);
+		writeFileSync(markdown, original.stdout);
+		const check = () => runCompiled([...args, "--check", "rooms.md"], dir);
+		expect(check()).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+		expect(readFileSync(yaml, "utf8")).toBe(source);
+
+		writeFileSync(markdown, original.stdout.replaceAll("\n", "\r\n"));
+		expect(check().stderr).toContain("\\r");
+		writeFileSync(markdown, original.stdout);
+		const changed = source.replace("allowed: true", "allowed: false");
+		writeFileSync(yaml, changed);
+		const stale = check();
+		expect(stale.exitCode).toBe(1);
+		expect(stale.stdout).toBe("");
+		expect(stale.stderr).toContain("rooms.md");
+		expect(stale.stderr).toMatch(/- .*"gapMinutes":15.*"allowed":true/);
+		expect(stale.stderr).toMatch(/\+ .*"gapMinutes":15.*"allowed":false/);
+		expect(readFileSync(markdown, "utf8")).toBe(original.stdout);
+		expect(readFileSync(yaml, "utf8")).toBe(changed);
+		expect(snapshotDir(dir)).toEqual(["rooms.md", "rooms.yaml"]);
+	});
+
+	test("spec render rejects invalid specs and does not create a missing comparison file", () => {
+		const dir = mkdtempSync(join(workRoot, "invalid-"));
+		const invalid = runCompiled(["spec", "render", DUPLICATE_KEY_FIXTURE], dir);
+		expect(invalid.exitCode).toBe(1);
+		expect(invalid.stdout).toBe("");
+		expect(invalid.stderr).toContain('duplicate key "gapMinutes"');
+		const missing = runCompiled(["spec", "render", VALID_FIXTURE, "--check", "missing.md"], dir);
+		expect(missing.exitCode).toBe(1);
+		expect(missing.stdout).toBe("");
+		expect(missing.stderr).toContain("missing.md");
+		expect(snapshotDir(dir)).toEqual([]);
+	});
 
 	test("valid fixture succeeds in an empty temp dir with zero writes", () => {
 		const emptyDir = mkdtempSync(join(workRoot, "bin-valid-"));
