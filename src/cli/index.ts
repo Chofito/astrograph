@@ -28,6 +28,7 @@ Agents
 
 Spec (experimental)
   spec validate <file>    validate a YAML rule spec and report planned cases (no index required)
+  spec render <file>      print Markdown or compare it with a supplied file (--check)
   spec bindings <file>    resolve operation-to-symbol bindings or reverse-lookup a symbol
   spec check <file>       compare approved spec examples against revision-specific observations
   spec review <file>      compare a baseline against a proposed revision (rules, bindings, evidence, impact)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `astrograph spec render <file>` prints a deterministic Markdown view of planned examples.
+  Use `--check <markdown-file>` to find the first difference without rewriting either file.
 - Experimental change review: `astrograph spec review <spec-file> --base <ref>|--base-dir <dir>`
   compares an explicit baseline against a proposed revision over declared operations, reusing
   `affected`, operation bindings, and revision-specific observations to produce a local,
