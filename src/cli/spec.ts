@@ -1,5 +1,5 @@
-import { existsSync, realpathSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { findProjectRoot, Project, type SymbolInfo } from "../core";
 import {
 	type BindingsDocument,
@@ -290,6 +290,20 @@ function runSpecCheck(args: string[], ctx: CliContext): CliRunResult {
 	};
 }
 
+/**
+ * The name of `file` inside `root`, to read the same file from a baseline. Containment is decided
+ * on physical paths; links below the root keep their names, so the baseline follows its own.
+ */
+function nameInside(root: string, file: string, error: string): string {
+	const base = realpathSync(root);
+	const physical = relative(base, realpathSync(file)).replace(/\\/g, "/");
+	if (physical === ".." || physical.startsWith("../") || isAbsolute(physical)) throw new CliError(error);
+	for (let dir = dirname(file); dir !== dirname(dir); dir = dirname(dir)) {
+		if (realpathSync(dir) === base) return relative(dir, file).replace(/\\/g, "/");
+	}
+	return physical;
+}
+
 async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunResult> {
 	const parsed = parseCommandArgs(args, {
 		help: { type: "boolean", short: "h" },
@@ -331,6 +345,14 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 
 	const proposedDir = resolve(ctx.cwd, stringValue(parsed.values, "path") ?? ".");
 	const baseDir = baseDirOpt ? resolve(ctx.cwd, baseDirOpt) : undefined;
+	for (const [option, dir] of [
+		["--path", proposedDir],
+		["--base-dir", baseDir],
+	] as const) {
+		if (dir && !statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+			throw new CliError(`${option} "${dir}" is not a directory`);
+		}
+	}
 	const depthStr = stringValue(parsed.values, "depth");
 	const maxTokensStr = stringValue(parsed.values, "max-tokens");
 	const depth = depthStr !== undefined ? Number(depthStr) : 3;
@@ -366,10 +388,22 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 		propEvidenceDoc = res.document;
 	}
 
-	const specRel = relative(proposedDir, proposedSpecPath).replace(/\\/g, "/");
-	const bindingsRel = proposedBindingsPath
-		? relative(proposedDir, proposedBindingsPath).replace(/\\/g, "/")
-		: undefined;
+	// Only the files that have to be found in the baseline need a name inside the project.
+	const specRel = baseSpecOpt
+		? ""
+		: nameInside(
+				proposedDir,
+				proposedSpecPath,
+				`spec "${specInput}" is outside the project "${proposedDir}"; pass --base-spec <file>`,
+			);
+	const bindingsRel =
+		proposedBindingsPath && !baseBindingsOpt && (baseRef || baseDir)
+			? nameInside(
+					proposedDir,
+					proposedBindingsPath,
+					`bindings "${bindingsInput}" is outside the project "${proposedDir}"; pass --base-bindings <file>`,
+				)
+			: undefined;
 
 	// Load baseline spec.
 	let baseSpecRes: ReturnType<typeof validateSpecFile>;
@@ -380,6 +414,9 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 	} else if (baseDir) {
 		const candidate = resolve(baseDir, specRel);
 		baseSpecDisplay = `${baseDirOpt}:${specRel}`;
+		if (existsSync(candidate)) {
+			nameInside(baseDir, candidate, `baseline spec "${baseSpecDisplay}" is outside the baseline directory`);
+		}
 		baseSpecRes = validateSpecFile(candidate, baseSpecDisplay);
 	} else {
 		const raw = readGitFileAtRef(proposedDir, baseRef as string, specRel);
@@ -407,17 +444,18 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 			return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("bindings", res.diagnostics)}\n` };
 		}
 		baseBindingsDoc = res.document;
-	} else if (baseDir && bindingsRel && !bindingsRel.startsWith("..")) {
+	} else if (baseDir && bindingsRel) {
 		const candidate = resolve(baseDir, bindingsRel);
 		if (existsSync(candidate)) {
 			baseBindingsDisplay = `${baseDirOpt}:${bindingsRel}`;
+			nameInside(baseDir, candidate, `baseline bindings "${baseBindingsDisplay}" is outside the baseline directory`);
 			const res = validateBindingsFile(candidate, baseBindingsDisplay);
 			if (!res.ok) {
 				return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("bindings", res.diagnostics)}\n` };
 			}
 			baseBindingsDoc = res.document;
 		}
-	} else if (baseRef && bindingsRel && !bindingsRel.startsWith("..")) {
+	} else if (baseRef && bindingsRel) {
 		const raw = readGitFileAtRef(proposedDir, baseRef, bindingsRel);
 		if (raw !== undefined) {
 			baseBindingsDisplay = `${baseRef}:${bindingsRel}`;
