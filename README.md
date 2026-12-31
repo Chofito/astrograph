@@ -140,10 +140,11 @@ the name, a call that starts at a package import or a runtime global (`z.string(
 `external`, and anything else is `unresolved`. `astrograph status` shows how much of the project
 resolved.
 
-An `ambiguous` call has no target, so it is never counted as a reference or followed by `impact`.
-`callers` lists the ones that may target the symbol apart from its references, and `impact` and
-`node` say how many there are. These cover the symbol's own name: for calls that may target a
-method of a class, ask about that method.
+An `ambiguous` call has no target, so it is never counted as a reference or followed by any query.
+`callers` lists the ones that may target the symbol apart from its references; `impact`, `node` and
+`affected` say how many there are, and an empty `callees` or `trace` says when the starting symbol
+has some. `callers` and `node` on a class cover its own name: for calls that may target one of its
+methods, ask `impact` on the class or `callers` on the method.
 
 ## Specs (experimental)
 
@@ -372,15 +373,14 @@ bun test
 ```
 
 `test/shipped-behavior.test.ts` compares Astrograph's own CLI with examples approved in closed issues
-(`test/fixtures/spec/shipped-behavior.yaml`). To review a change with them, save the observations
-inside `.astrograph/`, where they do not change the source revision:
+(`test/fixtures/spec/shipped-behavior.yaml`). To review a change with them, on observations collected
+at that moment:
 
 ```bash
-ASTROGRAPH_OBSERVATIONS=.astrograph/observations.json bun test test/shipped-behavior.test.ts
-bun run dev -- spec check test/fixtures/spec/shipped-behavior.yaml --evidence .astrograph/observations.json
-bun run dev -- spec review test/fixtures/spec/shipped-behavior.yaml --base main \
-  --bindings test/fixtures/spec/shipped-behavior.bindings.yaml --evidence .astrograph/observations.json
+bun run self-review        # against main, or: bun run self-review <ref>
 ```
+
+It exits `1` when an approved example does not pass, and writes only inside `.astrograph/`.
 
 The web site (landing + docs) lives in `apps/site` and is built separately.
 

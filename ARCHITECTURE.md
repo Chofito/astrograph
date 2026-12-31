@@ -164,7 +164,11 @@ An `ambiguous` reference stores a name and no target. `callers` lists, and `impa
 count, those that may reach a symbol: same name, a candidate under the fallback that resolved them
 (a member for a reference with a receiver, a fitting top-level declaration for a bare one) and,
 unlike that fallback, the same language family (PHP or JS/TS). They never enter the reference
-list or a traversal.
+list or a traversal. Queries about many symbols only count them, each call once: `affected` over the
+changed files (leaving out calls made by their symbols or at their top level) and `impact` over a
+class's members (leaving out calls the class makes itself). Each is counted under one symbol whose
+`callers` answer lists it.
+`callees` and `trace` report the ones the starting symbol makes, only when they find nothing.
 
 ## Rules of thumb
 
