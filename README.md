@@ -276,6 +276,9 @@ astrograph spec review specs/rooms.yaml \
   --doc DECISIONS.md
 ```
 
+The spec and bindings must be inside the project (`--path`) once symbolic links are followed, unless
+`--base-spec` or `--base-bindings` names the baseline file.
+
 The report is bounded by `--max-tokens` (default `3000`) and grouped by rule and operation:
 
 - Keeps baseline inputs and expectations separately visible with `file:line` sources when the
