@@ -44,26 +44,25 @@ operation. [Design decisions](DECISIONS.md) explain how these records stay indep
 
 ## Now
 
-[First verified rule](https://github.com/Chofito/astrograph/milestone/1) is the first
-end-to-end test of the idea, on Astrograph itself. A rule can be validated, rendered as Markdown
-for review, bound to a symbol, checked against observations and compared with its approved baseline.
-Astrograph already checks its own shipped behavior this way.
+[Cited documents](https://github.com/Chofito/astrograph/milestone/5) lets an agent find a written
+decision and cite it. The [source and storage policy](DECISIONS.md) is decided: read tracked Markdown
+and MDX on demand and store no text. The order is citable blocks
+([#47](https://github.com/Chofito/astrograph/issues/47)), search
+([#48](https://github.com/Chofito/astrograph/issues/48)), reopening a citation
+([#49](https://github.com/Chofito/astrograph/issues/49)), telling authored text from generated views
+([#50](https://github.com/Chofito/astrograph/issues/50)) and citing the reason of a rule
+([#51](https://github.com/Chofito/astrograph/issues/51)).
 
-**Exit test.** A reviewer can read the rule without running anything, reproduce a passing case,
-see a deliberately wrong result fail and distinguish missing or stale evidence from a failure.
-No Astrograph dependency, comment or decorator is required in the indexed application.
+**Exit test.** Find the paragraph explaining why Astrograph runs without a daemon in one local query
+under 1,000 estimated tokens, with its file, lines and digest. A new session can reopen it. Moving
+unchanged text relocates the citation. Editing or deleting it invalidates the old reference.
+
+This builds on the [first verified rule](https://github.com/Chofito/astrograph/milestone/1), which is
+complete: a rule can be validated, rendered as Markdown for review, bound to a symbol, checked against
+observations and compared with its approved baseline, without any Astrograph dependency, comment or
+decorator in the application. Astrograph checks its own shipped behavior this way.
 
 ## Next
-
-### [Cited documents](https://github.com/Chofito/astrograph/milestone/5)
-
-The [source and storage policy](DECISIONS.md) is decided: read tracked Markdown and MDX on demand and
-store no text. Start with citable blocks ([#47](https://github.com/Chofito/astrograph/issues/47)).
-Find the paragraph explaining why Astrograph runs without a daemon in one local query under
-1,000 estimated tokens. Split eligible Markdown and MDX into blocks, show an excerpt with file,
-lines and digest, and let a new session reopen it. Moving unchanged text should relocate the
-citation. Editing or deleting it should invalidate the old reference. Keep authored decisions
-separate from generated views and allow a rule to cite its rationale.
 
 ### Change review
 
