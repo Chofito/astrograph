@@ -80,7 +80,9 @@ revision it describes, the MCP server syncs before every `rules` call.
    - *imports* (JS/TS): bindings and re-exports, all in one table.
    The tree is freed immediately, and each batch of 100 files is written in one transaction.
 4. **Link.** If anything changed, every reference is re-resolved (see Resolution). It is a linear
-   pass over in-memory maps of symbols and imports, paged through the refs table.
+   pass over in-memory maps of symbols and imports, paged through the refs table. `linked` in `meta`
+   is removed in the transaction that changes a file and set in the one that links, so a sync that
+   stopped in between is finished by the next one.
 
 Project discovery follows the physical path up to the nearest Git marker (file or directory).
 It checks the checkout itself, refuses an index that is or contains a symlink (except
@@ -90,7 +92,8 @@ cooldown.
 
 The MCP server runs steps 1–4 before each tool call (at most every 2 s, except for `rules`); a sync with no changes
 is a stat walk. There is no daemon, no watcher, no lock file: SQLite (WAL, busy timeout)
-serializes concurrent writers.
+serializes the transactions of concurrent syncs, and each one looks up the stored file again by path
+after taking the write lock.
 
 ## Data model
 
