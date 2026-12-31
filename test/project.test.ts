@@ -590,7 +590,7 @@ describe("queries", () => {
 
 		// Tiny budget where no entry fits: neither tag nor note appears.
 		const tiny = run("impact", { symbol: "Store.persistOrder", depth: 2, maxTokens: 55 });
-		expect(tiny).toContain("showing 1–0 of 2");
+		expect(tiny).toContain("2 more (none shown)");
 		expect(tiny).not.toContain("[inferred]");
 	});
 
@@ -1174,5 +1174,155 @@ describe("affected", () => {
 			maxTokens: 500,
 		});
 		expect(second).toContain(`showing ${nextOffset + 1}–`);
+	});
+});
+
+describe("ambiguous references", () => {
+	const files: Record<string, string> = {
+		"src/store.ts": `export class Cart { total() {} save() {} reset() {} only() {} }
+export class Invoice { total() {} save() {} reset() {} }
+export function total() {}
+export class Worker { boot() {} }`,
+		"src/use.ts": `import { Cart } from "./store";
+export function typed(cart: Cart) { cart.total(); cart.save(); cart.only(); }
+export function once(a) { a.save(); a.reset(); }
+export function many(a, b) {
+  a.total();
+  b.total();
+  a.total();
+}`,
+		"src/boot-a.js": `function boot() {}`,
+		"src/boot-b.js": `function boot() {}`,
+		"src/run.js": `function start(a) {
+  boot();
+}`,
+		"php/Shelf.php": `<?php
+class Shelf { public function total() {} }
+class Rack { public function total() {} }
+function count_all($x) { return $x->total(); }`,
+	};
+	let dir: string;
+	let repo: Project;
+
+	beforeAll(async () => {
+		dir = mkdtempSync(join(tmpdir(), "astrograph-ambiguous-"));
+		for (const [path, content] of Object.entries(files)) {
+			mkdirSync(dirname(join(dir, path)), { recursive: true });
+			writeFileSync(join(dir, path), content);
+		}
+		repo = Project.open(dir, { create: true });
+		await repo.sync();
+	});
+
+	afterAll(() => {
+		repo.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const query = (tool: string, args: Args) => {
+		const t = getTool(tool);
+		if (!t) throw new Error(`no tool ${tool}`);
+		return t.run(repo.graph, args);
+	};
+	const id = (ref: string) => `#${repo.graph.lookup(ref).symbol?.id}`;
+	/** The `path:line` of every possible caller listed in an answer. */
+	const listed = (text: string) => [...text.matchAll(/^ {2}(\S+:\d+) {2}/gm)].map((m) => m[1]);
+
+	test("zero: a method with a unique name answers as before", () => {
+		expect(query("callers", { symbol: "Cart.only" })).toBe(
+			`1 reference(s) to method Cart.only (src/store.ts:1), by file:\nsrc/use.ts\n  :2  function typed  ${id("typed")}`,
+		);
+		expect(query("impact", { symbol: "Cart.only" })).not.toContain("unknown receiver");
+		expect(query("node", { symbol: "Cart.only" })).toContain("  referenced by: 1   references: 0");
+	});
+
+	test("one: the possible caller is listed apart, with path:line and its enclosing symbol", () => {
+		const text = query("callers", { symbol: "Cart.save" });
+		expect(text).toStartWith("1 reference(s) to method Cart.save (src/store.ts:1), by file:\nsrc/use.ts\n  :2  ");
+		expect(text).toContain(
+			"1 call(s) named save have an unknown receiver and may target this method or another with the same name",
+		);
+		expect(text).toContain(`  src/use.ts:3  function once  ${id("once")}`);
+		expect(listed(text)).toEqual(["src/use.ts:3"]);
+	});
+
+	test("many: a top-level function and the other language are not counted", () => {
+		expect(listed(query("callers", { symbol: "Cart.total" }))).toEqual([
+			"src/use.ts:5",
+			"src/use.ts:6",
+			"src/use.ts:7",
+		]);
+		expect(listed(query("callers", { symbol: "Shelf::total" }))).toEqual(["php/Shelf.php:4"]);
+		const fn = query("callers", { symbol: "src/store.ts:total" });
+		expect(fn).toStartWith("Nothing in the index references total.\n");
+		expect(fn).not.toContain("unknown receiver");
+	});
+
+	test("a bare call that several top-level declarations match is not a method's", () => {
+		const text = query("callers", { symbol: "src/boot-a.js:boot" });
+		expect(text).toContain("may target this function or another with the same name");
+		expect(listed(text)).toEqual(["src/run.js:2"]);
+		expect(query("callers", { symbol: "Worker.boot" })).toBe("Nothing in the index references Worker.boot.");
+	});
+
+	test("with no resolved reference, the answer does not say nothing references it", () => {
+		const text = query("callers", { symbol: "Cart.reset" });
+		expect(text).toStartWith("No resolved reference to method Cart.reset (src/store.ts:1).");
+		expect(text).not.toContain("Nothing in the index");
+		expect(listed(text)).toEqual(["src/use.ts:3"]);
+	});
+
+	test("impact and node give the count, and impact's entries do not change", () => {
+		const symbol = id("Cart.total");
+		const impact = query("impact", { symbol: "Cart.total" });
+		expect(impact).toContain("may affect 1 symbol(s) in 1 file(s)");
+		expect(impact).not.toContain("function many");
+		expect(impact).toContain(`3 call(s) named total have an unknown receiver`);
+		expect(impact).toContain(`astrograph_callers ${symbol}`);
+		expect(query("node", { symbol: "Cart.total" })).toContain(
+			`  referenced by: 1 (+3 possible, see astrograph_callers ${symbol})   references: 0`,
+		);
+		const none = query("impact", { symbol: "Cart.reset" });
+		expect(none).toStartWith("No resolved reference path leads to Cart.reset.");
+		expect(none).toContain("1 call(s) named reset have an unknown receiver");
+	});
+
+	test("limit and offset page through the references and then the possible callers", () => {
+		const first = query("callers", { symbol: "Cart.total", limit: 2 });
+		expect(listed(first)).toEqual(["src/use.ts:5"]);
+		expect(first).toContain("… 2 more possible (showing 1–1 of 3); continue with offset=2");
+		const next = query("callers", { symbol: "Cart.total", offset: 2 });
+		expect(listed(next)).toEqual(["src/use.ts:6", "src/use.ts:7"]);
+		expect(next).toStartWith("1 reference(s) to method Cart.total (src/store.ts:1), all before offset=2.\n\n");
+	});
+
+	test("a tight budget keeps the count and says where the rest starts", () => {
+		const text = query("callers", { symbol: "Cart.total", maxTokens: 10 });
+		expect(text).toContain("3 call(s) named total have an unknown receiver");
+		expect(listed(text)).toEqual([]);
+		expect(text).toContain("offset=1");
+		const rest = query("callers", { symbol: "Cart.total", offset: 1, maxTokens: 110 });
+		expect(listed(rest).length).toBeGreaterThan(0);
+		expect(listed(rest).length).toBeLessThan(3);
+		expect(rest).toMatch(/… [12] more possible \(showing 1–[12] of 3\); budget reached/);
+		expect(estimateTokens(rest)).toBeLessThanOrEqual(110);
+	});
+
+	test("an answer never sends the caller back to the same offset", () => {
+		for (const symbol of ["Cart.total", "Cart.save", "Cart.only"]) {
+			for (let maxTokens = 10; maxTokens <= 200; maxTokens += 5) {
+				for (let offset = 0; offset < 4; offset++) {
+					const text = query("callers", { symbol, offset, maxTokens });
+					const next = /continue with offset=(\d+)/.exec(text)?.[1];
+					if (next) expect(Number(next)).toBeGreaterThan(offset);
+				}
+			}
+		}
+	});
+
+	test("an offset past both lists says so", () => {
+		const text = query("callers", { symbol: "Cart.total", offset: 10 });
+		expect(listed(text)).toEqual([]);
+		expect(text).toEndWith("(not counted above):\n… all of them are before offset=10");
 	});
 });
