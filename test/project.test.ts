@@ -286,13 +286,47 @@ describe("queries", () => {
 		expect(names).toContain("App");
 	});
 
-	test("trace finds the call path", () => {
-		const from = project.graph.lookup("App").symbol;
+	test("trace includes the outbound line on a single hop", () => {
+		const from = project.graph.lookup("UserRepo.find").symbol;
 		const to = project.graph.lookup("Database.query").symbol;
 		if (!from || !to) throw new Error("missing symbols");
-		const path = project.graph.trace(from, to)?.map((s) => s.symbol.qualifiedName);
-		expect(path?.[0]).toBe("App");
-		expect(path?.at(-1)).toBe("Database.query");
+		expect(project.graph.trace(from, to)).toEqual([
+			{ symbol: from, line: 11 },
+			{ symbol: to, line: null },
+		]);
+	});
+
+	test("trace keeps each reference in its own file and stops at the destination", () => {
+		const from = project.graph.lookup("App").symbol;
+		const to = project.graph.lookup("openDatabase").symbol;
+		if (!from || !to) throw new Error("missing symbols");
+		const path = project.graph.trace(from, to)?.map(({ symbol, line }) => [symbol.qualifiedName, symbol.path, line]);
+		expect(path).toEqual([
+			["App", "src/app.tsx", 3],
+			["Profile", "src/app.tsx", 5],
+			["makeRepo", "src/repo.ts", 15],
+			["openDatabase", "src/lib/db.ts", null],
+		]);
+	});
+
+	test("trace shows reference locations only on outgoing steps", () => {
+		const lines = run("trace", { from: "App", to: "Database.query" }).split("\n");
+		expect(lines[1]).toContain("function App");
+		expect(lines[1]).toContain("→ next at src/app.tsx:3");
+		expect(lines.at(-1)).toContain("method Database.query");
+		expect(lines.at(-1)).not.toContain("→");
+	});
+
+	test("trace names the member contributing a class reference", () => {
+		const text = run("trace", { from: "UserRepo", to: "Database.query" });
+		expect(text).toContain("Static reference path from UserRepo to Database.query (1 hop(s))");
+		expect(text).toContain("via UserRepo.find at src/repo.ts:11");
+	});
+
+	test("trace reports a missing path", () => {
+		expect(run("trace", { from: "Database.query", to: "App" })).toBe(
+			"No reference path from Database.query to App within 6 hops.",
+		);
 	});
 
 	test("lookup accepts path:name and #id", () => {

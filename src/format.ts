@@ -355,9 +355,12 @@ export function formatTrace(
 	maxDepth: number,
 ): string {
 	if (!steps) return `No reference path from ${from.qualifiedName} to ${to.qualifiedName} within ${maxDepth} hops.`;
-	const lines = [`Path from ${from.qualifiedName} to ${to.qualifiedName} (${steps.length - 1} hop(s)):`];
+	const lines = [
+		`Static reference path from ${from.qualifiedName} to ${to.qualifiedName} (${steps.length - 1} hop(s)):`,
+	];
 	steps.forEach((step, i) => {
-		const at = step.line !== null ? `  → next at line ${step.line}` : "";
+		const via = step.via ? ` via ${step.via.qualifiedName}` : "";
+		const at = step.line !== null ? `  → next${via} at ${(step.via ?? step.symbol).path}:${step.line}` : "";
 		lines.push(`  ${i + 1}. ${symbolLine(step.symbol)}${at}`);
 	});
 	return lines.join("\n");
