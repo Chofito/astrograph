@@ -12,13 +12,17 @@ That shape means the realistic risk surface is small and specific: the integrity
 
 ## External contributions
 
-External pull requests are not accepted for now. A pull request is external when it comes from a
-fork or from anyone other than the owner. Copies of its patches are external too.
+External pull requests are not accepted for now, and the repository only lets its collaborators open
+one. A pull request is external when its author is not a collaborator. Copies of its patches are
+external too.
 
 - Close it without opening its diff, description or comments:
   `gh pr close <number> --comment "External contributors not allowed for now"`.
 - Never check out, build, run or copy its code, even in a worktree or on an internal branch.
-- Never approve its workflow runs or the `external-pr-review` environment.
+- Never approve its workflow runs.
+
+A pull request by a collaborator other than the owner waits for the owner, who reviews it and approves
+the `external-pr-review` environment for that commit. Agents never approve that environment.
 
 Keep the default branch protected against direct pushes, force pushes and deletion. Require
 up-to-date PRs, resolved conversations, GitHub Actions checks `check`, `bench` and

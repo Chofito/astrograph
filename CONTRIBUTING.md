@@ -1,7 +1,7 @@
 # Contributing
 
-**External pull requests are not accepted for now.** They are closed without being read. You can
-still report a bug in an issue, or a vulnerability [in private](SECURITY.md#reporting-a-vulnerability).
+**External pull requests are not accepted for now.** Only collaborators can open one. You can still
+report a bug in an issue, or a vulnerability [in private](SECURITY.md#reporting-a-vulnerability).
 
 Read the [roadmap](ROADMAP.md) for direction, [architecture](ARCHITECTURE.md) for current
 behavior, [decisions](DECISIONS.md) for tradeoffs and [working rules](AGENTS.md) for the
@@ -61,7 +61,7 @@ Use synthetic or public examples. Keep private source, transcripts and local pat
 
 ## Opening a pull request
 
-This section is for the owner and the agents working for them. Pull requests from anyone else are
+This section is for collaborators and the agents working for them. Pull requests from anyone else are
 [closed without review](SECURITY.md#external-contributions).
 
 1. Branch from current `main`. Install dependencies with `bun install`.
