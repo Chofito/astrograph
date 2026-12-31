@@ -65,6 +65,7 @@ export {
 	type RevisionSnapshot,
 	type RuleReview,
 	readGitFileAtRef,
+	resolveGitCommit,
 	reviewChange,
 	type UnchangedCaller,
 	type UnmappedEntry,
