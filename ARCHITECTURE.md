@@ -61,12 +61,13 @@ grouped by rule and operation without changing the checked-out branch.
      inside arbitrary helper functions or using control flow without static names are outside
      static extraction.
    - *references*: `call`, `new`, `extends`, `implements`, `render` (JSX), each with the called
-     name, a receiver (`this`, `$this->repo`, an identifier, or `?` plus the chain's root
-     identifier when it is an expression: `?z` for `z.string().min()`), and
-     optional type hints computed in the file (see below). JS/TS also records `type` (a name in a
-     type position: annotations, generics, interface and type alias bodies) and `use` (a name read
-     as a value: a callback argument, `X.y`, `{ X }`), only for names bound in the file (imports
-     and top-level declarations) so their volume stays bounded. `callees` and `trace` skip `type`.
+     name, a receiver (`this`, `$this->repo`, an identifier, or `?` when it is an expression), and
+     optional type hints computed in the file (see below). JS/TS adds the *root*: the identifier the
+     expression starts from (`z` in `z.string().min()`, `f` for a call on a local `x = f()`), empty
+     when a parameter or local hides that name and after a cast. JS/TS also records `type` (a name
+     in a type position: annotations, generics, interface and type alias bodies) and `use` (a name
+     read as a value: a callback argument, `X.y`, `{ X }`), only for names bound in the file
+     (imports and top-level declarations) so their volume stays bounded. `callees` and `trace` skip `type`.
    - *imports* (JS/TS): bindings and re-exports, all in one table.
    The tree is freed immediately, and each batch of 100 files is written in one transaction.
 4. **Link.** If anything changed, every reference is re-resolved (see Resolution). It is a linear
@@ -79,7 +80,7 @@ serializes concurrent writers.
 ## Data model
 
 `files` (path, lang, size, mtime, hash, error) → `symbols` (name, qualified_name, kind,
-parent_id, lines, signature, return_type), `refs` (from_id, kind, name, receiver, hints,
+parent_id, lines, signature, return_type), `refs` (from_id, kind, name, receiver, root, hints,
 target_id, resolution), `imports` and `test_fallbacks` (suite_id, kind, reason, runner, lines).
 Deleting a file cascades. Source code is **not** stored: code shown in results is read from disk
 at query time.
@@ -118,15 +119,17 @@ Rules, in order:
 - **`this.field.m()` / `$this->field->m()`**: the field's declared type, found on the class or an
   ancestor (typed fields, TS parameter properties, PHP promoted params and constructor
   assignments `$this->x = $typedParam`, `@var`).
-- **`x = f()`**: typed by `f`'s declared return type (`Promise<T>` unwraps to `T`); if `f` is a
-  package import, calls on `x` are `external`.
-- **Call chains** (`z.string().min()`, `new Date().getTime()`): the receiver is stored as `?`
-  plus the chain's root identifier (`?z`). A root bound to a package import, or an unshadowed
-  runtime global, makes the call `external`; otherwise the unique-method-name fallback applies.
+- **`x = f()`**: typed by `f`'s declared return type (`Promise<T>` unwraps to `T`).
 - **PHP names** are made fully qualified at extraction time from the namespace and `use`
   imports; unqualified function calls try `Ns\f` then the global `f`, as PHP does.
 - **Anything else**: the unique-method-name fallback (`inferred` / `ambiguous`), except for
   names that are almost always builtins (`map`, `push`, `then`, `get`…), which are `external`.
+- **JS/TS roots**: when the fallback finds no project method, a reference whose root is a package
+  import (also through a local barrel) or a runtime global is `external` instead of `unresolved`:
+  `z.string().min()`, `new Date().getTime()`, `const qc = useQueryClient(); qc.invalidateQueries()`.
+  The fallback goes first because a package call can return a project object
+  (`container.resolve(UserService).save()`). `require`, `module` and `exports` are not such roots:
+  they lead back to project files. A name hidden by a parameter or local is never a package or global.
 
 JS/TS specifiers resolve against the set of indexed files only: relative paths (with extension
 swapping `.js`→`.ts` and `index.*`), the nearest `tsconfig.json`/`jsconfig.json` `paths` and

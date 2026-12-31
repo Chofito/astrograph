@@ -640,11 +640,12 @@ describe("named tests, shared setup and fallbacks", () => {
 		const tempRoot = mkdtempSync(join(tmpdir(), "astrograph-rebuild-"));
 		try {
 			writeFileSync(join(tempRoot, "index.ts"), "export function ping() { return 1; }\n");
-			const dbPath = join(tempRoot, INDEX_DIR, "index.db");
+			const dbPath = join(tempRoot, INDEX_DIR, "graph.db");
 			mkdirSync(dirname(dbPath), { recursive: true });
 			const stale = new Database(dbPath, { create: true });
 			stale.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-			stale.query("INSERT INTO meta (key, value) VALUES ('schema_version', '7')").run();
+			stale.query("INSERT INTO meta (key, value) VALUES ('schema_version', '8')").run();
+			stale.exec("CREATE TABLE leftover (id INTEGER)");
 			stale.close();
 
 			const rebuilt = Project.open(tempRoot);
@@ -653,6 +654,7 @@ describe("named tests, shared setup and fallbacks", () => {
 					.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'")
 					.get()?.value;
 				expect(version).toBe(SCHEMA_VERSION);
+				expect(rebuilt.db.query("SELECT name FROM sqlite_master WHERE name = 'leftover'").all()).toEqual([]);
 				await rebuilt.sync();
 				expect(rebuilt.graph.lookup("ping").symbol?.name).toBe("ping");
 			} finally {

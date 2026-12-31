@@ -52,11 +52,14 @@
   index is rebuilt on first use.
 - JS/TS: calls on a chain that starts at a package import or a runtime global
   (`z.string().min(1)`, `expect(x).toBe(y)`, `new Date().getTime()`) and calls on a value returned
-  by a package function (`const qc = useQueryClient(); qc.invalidateQueries()`) are `external`
-  instead of `unresolved` or a guess by method name. `astrograph status` now counts as unresolved
-  only names that could not be found (on the reference repositories: trpc 19.7% → 11.3%, umami
-  22.6% → 16.4%), and fewer `inferred` / `ambiguous` matches point at unrelated project methods.
-  The index is rebuilt on first use.
+  by one (`const qc = useQueryClient(); qc.invalidateQueries()`) are `external` instead of
+  `unresolved` when no project method has that name, also when the package is re-exported by a local
+  barrel. `inferred` and `ambiguous` matches are unchanged, so a package call that returns a project
+  object (`container.resolve(UserService).save()`) keeps its edge. On the reference repositories the
+  unresolved share drops, for example trpc 20.4% → 11.8% and umami 23.3% → 13.4%.
+- JS/TS: a parameter or local named like a runtime global or a package import
+  (`function run(process: Job) { process.start() }`) is no longer reported as `external`. The index
+  is rebuilt on first use (`SCHEMA_VERSION` bumped to `9`).
 
 ## 0.2.2 — 2026-10-14
 

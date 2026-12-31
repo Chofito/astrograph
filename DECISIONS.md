@@ -7,6 +7,16 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 
 ---
 
+**2026-12-31 — A package or global root explains a miss; it does not veto a project match.**
+*Why:* `z.string().min()` is a library call, but `container.resolve(UserService).save()` and
+`useContext(Auth).logout()` start at a package and return project objects. Marking every such chain
+`external` before the unique-method-name fallback dropped 717 `inferred` edges on five repositories,
+some of them real. So the fallback runs first and the root only turns a remaining `unresolved` into
+`external`. The cost: a library call whose method name matches a project method still shows as
+`inferred` or `ambiguous`, and a local object wrapped by a package call (`useMemo(() => ({ run }))`)
+counts as `external`. Both are cheaper than hiding a caller from `impact`.
+*Revisit if:* wrong `inferred` edges from library chains are shown to mislead answers.
+
 **2026-12-18 — Evaluate changes against independently reviewed examples.**
 *Why:* an agent can update a rule, implementation, test and documentation in one patch and
 still reverse a product decision. Start with named inputs and expected outcomes approved
