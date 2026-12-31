@@ -34,12 +34,13 @@ canonicalized spec JSON (`sha256:<hex>`). Source revisions use `git:<HEAD>` on a
 `git:<HEAD>+dirty:<16-hex>` when tracked/untracked files outside `.astrograph/` have uncommitted
 changes, or `tree:<sha256>` outside git — ensuring uncommitted edits invalidate prior observations.
 `astrograph spec review <spec-file>` compares an explicit baseline (`--base <ref>` read via
-`git show`/`git archive` into a temp dir, or `--base-dir <dir>`) against the proposed revision,
-reusing `Graph.affected`, `resolveBindings` and `evaluateEvidence` to emit a token-budgeted report
-grouped by rule and operation without changing the checked-out branch. A valid baseline without the
+`git ls-tree`/`git cat-file` and indexed from a `git archive` in a temp dir, or `--base-dir <dir>`)
+against the proposed revision, reusing `Graph.affected`, `resolveBindings` and `evaluateEvidence` to
+emit a token-budgeted report grouped by rule and operation without changing the checked-out branch. A valid baseline without the
 spec is compared as an empty one, and the report says that nothing in it is approved. Only a path
-that is certainly not there counts as missing (`git ls-tree` lists nothing, or the file system
-reports no entry); an unknown ref or an unreadable file is an error.
+that is certainly not there counts as missing: `--base` lists every folder from the repository root
+down with `git ls-tree`, and `--base-dir` lists the folder where the path ends. A link or submodule
+on the way (with `--base`), an unreadable file or a name that differs only in letter case is an error.
 
 `rules` is a catalog tool over the same files (`spec/rules.ts`). It ranks (rule, operation) pairs by
 their worst case outcome and prints summaries. Cases, logs and code are separate views, split into

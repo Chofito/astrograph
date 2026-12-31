@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { findProjectRoot, Project, type SymbolInfo } from "../core";
 import {
@@ -12,11 +12,13 @@ import {
 	type EvidenceEvaluation,
 	evaluateEvidence,
 	extractGitRefToTemp,
+	findBaselineFile,
 	formatChangeReview,
 	type JsonValue,
 	listGitChangedFiles,
 	type ResolvedBindingEntry,
 	type ReverseBindingLookup,
+	ReviewBaselineError,
 	readGitFileAtRef,
 	resolveBindings,
 	reverseLookupBindings,
@@ -91,7 +93,7 @@ a local, bounded text report grouped by rule and operation without changing the
 checked-out branch or posting results.
 
 Options:
-      --base <ref>            Git baseline ref (e.g. main, HEAD~1); read-only via git show/archive
+      --base <ref>            Git baseline ref (e.g. main, HEAD~1); read-only via git cat-file/archive
       --base-dir <dir>        Explicit local directory for the baseline revision (alternative to --base)
       --base-spec <file>      Explicit baseline spec file (defaults to same relative path in baseline)
       --base-bindings <file>  Explicit baseline bindings file (defaults to same relative path in baseline)
@@ -304,17 +306,6 @@ function nameInside(root: string, file: string, error: string): string {
 	return physical;
 }
 
-/** True when nothing is at `path`. A broken link, or a folder that cannot be read, is something. */
-function isAbsent(path: string): boolean {
-	try {
-		lstatSync(path);
-		return false;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
-	}
-	return existsSync(dirname(path)) || isAbsent(dirname(path));
-}
-
 async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunResult> {
 	const parsed = parseCommandArgs(args, {
 		help: { type: "boolean", short: "h" },
@@ -416,12 +407,40 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 				)
 			: undefined;
 
-	const readBaseline = (ref: string, rel: string): string | undefined => {
-		try {
-			return readGitFileAtRef(proposedDir, ref, rel);
-		} catch (error) {
-			throw new CliError((error as Error).message);
-		}
+	/**
+	 * Reads a project file from the baseline. `path` is where it was looked for and `name` how the report cites it.
+	 * There is no `result` when the baseline is valid and has nothing there.
+	 */
+	const readBaseline = <T>(
+		kind: "spec" | "bindings",
+		file: string,
+		rel: string,
+		fromFile: (path: string, name: string) => T,
+		fromSource: (source: string, name: string) => T,
+	): { path: string; name: string; result?: T } => {
+		const look = (wanted: string) => {
+			if (!baseDir) {
+				const found = readGitFileAtRef(proposedDir, baseRef as string, wanted);
+				const name = `${baseRef}:${wanted}`;
+				const result = found.content === undefined ? undefined : fromSource(found.content, name);
+				return { path: `${baseRef}:${found.path}`, name, result };
+			}
+			const name = `${baseDirOpt}:${wanted}`;
+			try {
+				const found = findBaselineFile(proposedDir, baseDir, wanted);
+				if (found) nameInside(baseDir, found, `baseline ${kind} "${name}" is outside the baseline directory`);
+				return { path: name, name, result: found ? fromFile(found, name) : undefined };
+			} catch (error) {
+				if (error instanceof CliError) throw error;
+				throw new ReviewBaselineError(`cannot read "${name}": ${(error as Error).message}`);
+			}
+		};
+		const first = look(rel);
+		// A link in the project can be newer than the baseline, which then has the file where the link leads.
+		const target = relative(realpathSync(proposedDir), realpathSync(file)).replace(/\\/g, "/");
+		if (first.result !== undefined || target === rel) return first;
+		const second = look(target);
+		return second.result === undefined ? first : second;
 	};
 
 	// Load baseline spec. It stays undefined when the baseline is valid but has no such file: a new spec.
@@ -430,55 +449,34 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 	if (baseSpecOpt) {
 		baseSpecDisplay = baseSpecOpt;
 		baseSpecRes = validateSpecFile(resolve(ctx.cwd, baseSpecOpt), baseSpecOpt);
-	} else if (baseDir) {
-		const candidate = resolve(baseDir, specRel);
-		baseSpecDisplay = `${baseDirOpt}:${specRel}`;
-		if (existsSync(candidate)) {
-			nameInside(baseDir, candidate, `baseline spec "${baseSpecDisplay}" is outside the baseline directory`);
-		}
-		if (!isAbsent(candidate)) baseSpecRes = validateSpecFile(candidate, baseSpecDisplay);
 	} else {
-		const raw = readBaseline(baseRef as string, specRel);
-		baseSpecDisplay = `${baseRef}:${specRel}`;
-		if (raw !== undefined) baseSpecRes = validateSpecSource(raw, baseSpecDisplay);
+		const found = readBaseline("spec", proposedSpecPath, specRel, validateSpecFile, validateSpecSource);
+		baseSpecRes = found.result;
+		baseSpecDisplay = found.result ? found.name : found.path;
 	}
 	if (baseSpecRes && !baseSpecRes.ok) {
 		return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("spec", baseSpecRes.diagnostics)}\n` };
 	}
 
 	// Load optional baseline bindings.
-	let baseBindingsDoc: BindingsDocument | undefined;
+	let baseBindingsRes: ReturnType<typeof validateBindingsFile> | undefined;
 	let baseBindingsDisplay: string | undefined;
 	if (baseBindingsOpt) {
 		baseBindingsDisplay = baseBindingsOpt;
-		const res = validateBindingsFile(resolve(ctx.cwd, baseBindingsOpt), baseBindingsOpt);
-		if (!res.ok) {
-			return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("bindings", res.diagnostics)}\n` };
-		}
-		baseBindingsDoc = res.document;
-	} else if (baseDir && bindingsRel) {
-		const candidate = resolve(baseDir, bindingsRel);
-		if (!isAbsent(candidate)) {
-			baseBindingsDisplay = `${baseDirOpt}:${bindingsRel}`;
-			if (existsSync(candidate)) {
-				nameInside(baseDir, candidate, `baseline bindings "${baseBindingsDisplay}" is outside the baseline directory`);
-			}
-			const res = validateBindingsFile(candidate, baseBindingsDisplay);
-			if (!res.ok) {
-				return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("bindings", res.diagnostics)}\n` };
-			}
-			baseBindingsDoc = res.document;
-		}
-	} else if (baseRef && bindingsRel) {
-		const raw = readBaseline(baseRef, bindingsRel);
-		if (raw !== undefined) {
-			baseBindingsDisplay = `${baseRef}:${bindingsRel}`;
-			const res = validateBindingsSource(raw, baseBindingsDisplay);
-			if (!res.ok) {
-				return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("bindings", res.diagnostics)}\n` };
-			}
-			baseBindingsDoc = res.document;
-		}
+		baseBindingsRes = validateBindingsFile(resolve(ctx.cwd, baseBindingsOpt), baseBindingsOpt);
+	} else if (proposedBindingsPath && bindingsRel) {
+		const found = readBaseline(
+			"bindings",
+			proposedBindingsPath,
+			bindingsRel,
+			validateBindingsFile,
+			validateBindingsSource,
+		);
+		baseBindingsRes = found.result;
+		baseBindingsDisplay = found.path;
+	}
+	if (baseBindingsRes && !baseBindingsRes.ok) {
+		return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("bindings", baseBindingsRes.diagnostics)}\n` };
 	}
 
 	const explicitChanged = stringListValue(parsed.values, "changed");
@@ -527,7 +525,7 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 				spec: baseSpecRes?.document,
 				specFile: baseSpecDisplay,
 				specSourceMap: baseSpecRes?.sourceMap,
-				bindings: baseBindingsDoc,
+				bindings: baseBindingsRes?.document,
 				bindingsFile: baseBindingsDisplay,
 				graph: baseProject?.graph,
 				sourceRevision: baselineSourceRev,

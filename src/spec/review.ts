@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import type { AffectedResult, Graph, Resolution, SymbolInfo } from "../core";
@@ -1328,6 +1328,20 @@ export function diffDirectoryFiles(baseDir: string, proposedDir: string): string
 	return changed.sort();
 }
 
+/** The baseline cannot be used: it does not exist, cannot be read, or has something else at that path. */
+export class ReviewBaselineError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "ReviewBaselineError";
+	}
+}
+
+function runGit(cwd: string, args: string[]): string {
+	const res = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+	if (res.exitCode !== 0) throw new ReviewBaselineError(res.stderr.toString("utf8").trim());
+	return res.stdout.toString("utf8");
+}
+
 /**
  * Read-only git helper: lists files changed between `baseRef` and the current working tree (never switches branches).
  * Names are relative to `projectDir`, which may be a subdirectory of the repository; changes outside it are left out.
@@ -1340,7 +1354,7 @@ export function listGitChangedFiles(projectDir: string, baseRef: string): string
 		stderr: "pipe",
 	});
 	if (diff.exitCode !== 0) {
-		throw new Error(`git diff against "${baseRef}" failed: ${diff.stderr.toString("utf8").trim()}`);
+		throw new ReviewBaselineError(`git diff against "${baseRef}" failed: ${diff.stderr.toString("utf8").trim()}`);
 	}
 	const names = diff.stdout.toString("utf8").split("\0");
 
@@ -1353,44 +1367,96 @@ export function listGitChangedFiles(projectDir: string, baseRef: string): string
 	return [...new Set(names)].filter((p) => p && p !== INDEX_DIR && !p.startsWith(`${INDEX_DIR}/`)).sort();
 }
 
-/**
- * Read-only git helper: reads a single file from `baseRef` via `git show` (never touches the working tree).
- * Undefined only when the ref is valid and has nothing at that path; throws when Git cannot tell or cannot read it.
- */
-export function readGitFileAtRef(projectDir: string, baseRef: string, relPath: string): string | undefined {
-	const cwd = resolve(projectDir);
-	const name = relPath.split(sep).join("/");
-	const res = Bun.spawnSync(["git", "show", "--end-of-options", `${baseRef}:./${name}`], {
-		cwd,
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	if (res.exitCode === 0) return res.stdout.toString("utf8");
+const GIT_KINDS: Record<string, string> = {
+	"040000": "a folder",
+	"120000": "a symbolic link",
+	"160000": "a submodule",
+};
 
-	// `git show` fails the same way for a missing path, a damaged object and a linked folder, which it does not follow.
-	const sha = resolveGitCommit(cwd, baseRef);
-	const paths = name.split("/").map((_, i, parts) => `./${parts.slice(0, i + 1).join("/")}`);
-	const tree = Bun.spawnSync(["git", "ls-tree", "-z", sha, "--", ...paths], { cwd, stdout: "pipe", stderr: "pipe" });
-	const fail = (reason: string) => new Error(`cannot read "${baseRef}:${name}": ${reason}`);
-	if (tree.exitCode !== 0) throw fail(tree.stderr.toString("utf8").trim());
-	for (const entry of tree.stdout.toString("utf8").split("\0")) {
-		const path = entry.slice(entry.indexOf("\t") + 1);
-		if (path === name) throw fail(res.stderr.toString("utf8").trim());
-		if (path && !entry.startsWith("040000") && name.startsWith(`${path}/`)) {
-			throw fail(`"${path}" is not a folder in "${baseRef}"; if it is a link, use the path it points to`);
+/**
+ * Read-only git helper: reads a single file of the project from `baseRef`. `path` is its name from the repository
+ * root. `content` is missing only when the ref is valid and has nothing at that path: every folder is listed from the
+ * root down, so anything that hides the file (a link, a submodule, a damaged object) is an error instead.
+ */
+export function readGitFileAtRef(
+	projectDir: string,
+	baseRef: string,
+	relPath: string,
+): { path: string; content?: string } {
+	const cwd = realpathSync(projectDir);
+	let object = resolveGitCommit(cwd, baseRef);
+	const prefix = runGit(cwd, ["rev-parse", "--show-prefix"]).replace(/\n$/, "");
+	const path = prefix + relPath.split(sep).join("/");
+	const parts = path.split("/");
+	let folder = join(cwd, prefix.replace(/[^/]+/g, ".."));
+	try {
+		for (const [i, part] of parts.entries()) {
+			const entries = new Map<string, string[]>();
+			for (const line of runGit(cwd, ["ls-tree", "-z", "--full-tree", object]).split("\0")) {
+				const tab = line.indexOf("\t");
+				if (tab > 0) entries.set(line.slice(tab + 1), line.slice(0, tab).split(" "));
+			}
+			const name = findName([...entries.keys()], part, folder);
+			if (name === undefined) return { path };
+			const [mode = "", , id = ""] = entries.get(name) ?? [];
+			const wanted = i < parts.length - 1 ? "a folder" : "a file";
+			const kind = GIT_KINDS[mode] ?? "a file";
+			if (kind !== wanted) {
+				throw new ReviewBaselineError(`"${parts.slice(0, i + 1).join("/")}" is ${kind} there, not ${wanted}`);
+			}
+			object = id;
+			folder = join(folder, part);
 		}
+		return { path, content: runGit(cwd, ["cat-file", "blob", object]) };
+	} catch (error) {
+		throw new ReviewBaselineError(`cannot read "${baseRef}:${path}": ${(error as Error).message}`);
 	}
-	return undefined;
+}
+
+/** The path of a project file in `baseDir`, or undefined when nothing is there. What cannot be read is an error. */
+export function findBaselineFile(projectDir: string, baseDir: string, relPath: string): string | undefined {
+	let path = baseDir;
+	let folder = projectDir;
+	for (const part of relPath.split("/")) {
+		let next = join(path, part);
+		if (!existsSync(next)) {
+			const name = findName(readdirSync(path), part, folder);
+			if (name === undefined) return undefined;
+			next = join(path, name);
+			statSync(next);
+		}
+		path = next;
+		folder = join(folder, part);
+	}
+	return path;
+}
+
+/**
+ * Finds `name` in a baseline folder. It may be spelled otherwise there, in the other Unicode form or, if the disk that
+ * has the project's `folder` ignores it, in other letter case. Any other difference in case is an error: the caller
+ * must not take a renamed file for a missing one.
+ */
+function findName(names: string[], name: string, folder: string): string | undefined {
+	if (names.includes(name)) return name;
+	const nfc = name.normalize("NFC");
+	const sameText = names.find((n) => n.normalize("NFC") === nfc);
+	if (sameText !== undefined) return sameText;
+	const otherCase = names.find((n) => n.normalize("NFC").toLowerCase() === nfc.toLowerCase());
+	if (otherCase === undefined || isSameFile(join(folder, name), join(folder, otherCase))) return otherCase;
+	throw new ReviewBaselineError(`the name there is "${otherCase}", not "${name}"`);
+}
+
+function isSameFile(a: string, b: string): boolean {
+	const [x, y] = [a, b].map((path) => statSync(path, { throwIfNoEntry: false }));
+	return x !== undefined && y !== undefined && x.dev === y.dev && x.ino === y.ino;
 }
 
 function resolveGitCommit(cwd: string, ref: string): string {
-	const res = Bun.spawnSync(["git", "rev-parse", "--verify", `${ref}^{commit}`], {
-		cwd,
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	if (res.exitCode !== 0) throw new Error(`invalid git baseline ref "${ref}": ${res.stderr.toString("utf8").trim()}`);
-	return res.stdout.toString("utf8").trim();
+	try {
+		return runGit(cwd, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim();
+	} catch (error) {
+		throw new ReviewBaselineError(`invalid git baseline ref "${ref}": ${(error as Error).message}`);
+	}
 }
 
 /**
@@ -1411,7 +1477,7 @@ export function extractGitRefToTemp(
 			stderr: "pipe",
 		});
 		if (archive.exitCode !== 0) {
-			throw new Error(`git archive failed for "${baseRef}": ${archive.stderr.toString("utf8").trim()}`);
+			throw new ReviewBaselineError(`git archive failed for "${baseRef}": ${archive.stderr.toString("utf8").trim()}`);
 		}
 		const tar = Bun.spawnSync(["tar", "-xf", "-", "-C", tempDir], {
 			stdin: archive.stdout,
@@ -1419,7 +1485,7 @@ export function extractGitRefToTemp(
 			stderr: "pipe",
 		});
 		if (tar.exitCode !== 0) {
-			throw new Error(`failed to extract baseline archive: ${tar.stderr.toString("utf8").trim()}`);
+			throw new ReviewBaselineError(`failed to extract baseline archive: ${tar.stderr.toString("utf8").trim()}`);
 		}
 		return {
 			dir: tempDir,

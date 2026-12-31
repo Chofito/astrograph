@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import pkg from "../../package.json";
 import { INDEX_DIR, NotIndexedError, Project, type SyncResult } from "../core";
 import { serveMcp } from "../mcp";
-import { RulesQueryError } from "../spec";
+import { ReviewBaselineError, RulesQueryError } from "../spec";
 import { type Args, TOOLS, type Tool } from "../tools";
 import { runInstall } from "./install/command-install";
 import { runUninstall } from "./install/command-uninstall";
@@ -69,7 +69,12 @@ export async function main(argv: string[]): Promise<number> {
 		if (!tool) throw new CliError(`unknown command "${command}"\n\n${USAGE}`);
 		return await runTool(tool, rest);
 	} catch (error) {
-		if (error instanceof CliError || error instanceof NotIndexedError || error instanceof RulesQueryError) {
+		if (
+			error instanceof CliError ||
+			error instanceof NotIndexedError ||
+			error instanceof RulesQueryError ||
+			error instanceof ReviewBaselineError
+		) {
 			process.stderr.write(`${style.error("error:")} ${error.message}\n`);
 			return error instanceof CliError ? error.exitCode : error instanceof NotIndexedError ? 2 : 1;
 		}

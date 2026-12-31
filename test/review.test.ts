@@ -1,5 +1,15 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runSpec } from "../src/cli/spec";
@@ -799,7 +809,7 @@ describe("change review — project in a subdirectory of the repository", () => 
 		runGit(repo, ["commit", "-q", "-m", "base"]);
 		writeFileSync(join(repo, " spaced.yaml"), "changed\n");
 
-		expect(readGitFileAtRef(repo, "main", " spaced.yaml")).toBe("spaced\n");
+		expect(readGitFileAtRef(repo, "main", " spaced.yaml")).toEqual({ path: " spaced.yaml", content: "spaced\n" });
 		expect(listGitChangedFiles(repo, "main")).toEqual([" spaced.yaml"]);
 		expect(() => listGitChangedFiles(repo, "--cached")).toThrow("--cached");
 	});
@@ -871,16 +881,17 @@ describe("change review — a spec that the baseline does not have", () => {
 	const { [spec]: _spec, [bindings]: _bindings, ...codeOnly } = BASELINE_FILES;
 	const args = ["review", spec, "--bindings", bindings];
 
+	function write(dir: string, files: Record<string, string>) {
+		for (const [rel, content] of Object.entries(files)) {
+			mkdirSync(dirname(join(dir, rel)), { recursive: true });
+			writeFileSync(join(dir, rel), content);
+		}
+	}
+
 	/** A project whose baseline is `baseFiles` and whose working tree also has the spec and bindings. */
 	async function createNewSpec(mode: "--base" | "--base-dir", baseFiles: Record<string, string>, project = "") {
 		const repo = createProjectDir("new-spec", {});
 		const root = join(repo, project);
-		const write = (dir: string, files: Record<string, string>) => {
-			for (const [rel, content] of Object.entries(files)) {
-				mkdirSync(dirname(join(dir, rel)), { recursive: true });
-				writeFileSync(join(dir, rel), content);
-			}
-		};
 		write(root, baseFiles);
 		runGit(repo, ["init", "-q", "-b", "main"]);
 		runGit(repo, ["add", "-A"]);
@@ -898,7 +909,7 @@ describe("change review — a spec that the baseline does not have", () => {
 	async function run(cwd: string, argv: string[]) {
 		const res = await runSpec(argv, { cwd }).catch((error: Error) => {
 			// Anything else would reach the user as a stack trace.
-			expect(error.name).toBe("CliError");
+			expect(["CliError", "ReviewBaselineError"]).toContain(error.name);
 			return { exitCode: 1, stdout: "", stderr: error.message };
 		});
 		return { exitCode: res.exitCode, out: Bun.stripANSI(res.stdout), err: Bun.stripANSI(res.stderr) };
@@ -991,7 +1002,7 @@ describe("change review — a spec that the baseline does not have", () => {
 			const res = await run(root, [...args, "--base", "main"]);
 			expect(res.err).toBe("");
 			expect(res.out).toContain("NO APPROVED BASELINE, 4 new cases");
-			expect(res.out).toContain(`no spec at main:${spec}:`);
+			expect(res.out).toContain(`no spec at main:packages/app/${spec}:`);
 		}
 	});
 
@@ -1036,7 +1047,7 @@ describe("change review — a spec that the baseline does not have", () => {
 		runGit(root, ["add", "-A"]);
 		runGit(root, ["commit", "-q", "-m", "linked folder"]);
 		const linked = await run(root, [...args, "--base", "main"]);
-		expect(linked.err).toContain(`cannot read "main:${spec}": "specs" is not a folder`);
+		expect(linked.err).toContain(`cannot read "main:${spec}": "specs" is a symbolic link there, not a folder`);
 		expect(linked.exitCode).toBe(1);
 		const direct = ["review", "docs/rooms.yaml", "--bindings", "docs/rooms.bindings.yaml", "--base", "main"];
 		expect((await run(root, direct)).out).toContain("spec drift: 0 changed · 0 removed baseline · 0 added");
@@ -1068,5 +1079,170 @@ describe("change review — a spec that the baseline does not have", () => {
 		const res = await run(root, [...args, "--base-dir", baseline]);
 		expect(res.err).toContain(`${baseline}:${bindings}`);
 		expect(res.exitCode).toBe(1);
+	});
+
+	const git = (dir: string, ...argv: string[]) => runGit(dir, argv);
+	const commit = (dir: string) => {
+		git(dir, "add", "-A");
+		git(dir, "commit", "-q", "--allow-empty", "-m", "change");
+	};
+
+	for (const [at, kind] of [
+		["packages/app", "a symbolic link"],
+		["packages", "a symbolic link"],
+		["packages/app", "a submodule"],
+	] as const) {
+		test(`CLI spec review --base stops when ${at} was ${kind} in the baseline`, async () => {
+			const repo = createProjectDir("was-link", {});
+			git(repo, "init", "-q", "-b", "main");
+			write(join(repo, at === "packages" ? "real/app" : "real"), BASELINE_FILES);
+			commit(repo);
+			mkdirSync(dirname(join(repo, at)), { recursive: true });
+			if (kind === "a submodule") {
+				git(repo, "update-index", "--add", "--cacheinfo", `160000,${git(repo, "rev-parse", "HEAD")},${at}`);
+				git(repo, "commit", "-q", "-m", "submodule");
+			} else {
+				symlinkSync(at === "packages" ? "real" : "../real", join(repo, at));
+				commit(repo);
+				rmSync(join(repo, at));
+			}
+			const root = join(repo, "packages/app");
+			write(root, BASELINE_FILES);
+			const res = await run(root, [...args, "--base", "main"]);
+			expect(res.err).toContain(`cannot read "main:packages/app/${spec}": "${at}" is ${kind} there, not a folder`);
+			expect(res.exitCode).toBe(1);
+		});
+	}
+
+	test("CLI spec review --base takes names with [ ] * ? literally", async () => {
+		const { root } = await createNewSpec("--base", { ...codeOnly, "specs/routes/i.yaml": BASELINE_SPEC });
+		for (const name of ["specs/routes/[id].yaml", "specs/routes/*.yaml", "specs/routes/?.yaml", "specs/[id]/a.yaml"]) {
+			const names = ["review", name, "--bindings", name.replace(".yaml", ".bindings.yaml"), "--base"];
+			write(root, { [name]: BASELINE_SPEC, [names[3] as string]: BASELINE_BINDINGS });
+			const added = await run(root, [...names, "main"]);
+			expect(added.out).toContain("NO APPROVED BASELINE, 4 new cases");
+			expect(added.out).toContain(`no spec at main:${name}:`);
+			expect(added.out).toContain("baseline bindings: none");
+			expect((await run(root, [...names, "nope"])).err).toContain('invalid git baseline ref "nope"');
+		}
+		git(root, "checkout", "-q", "-b", "with-specs");
+		commit(root);
+		write(root, { "specs/routes/[id].yaml": BASELINE_SPEC.replace("gapMinutes: 14", "gapMinutes: 13") });
+		const changed = await run(root, ["review", "specs/routes/[id].yaml", "--base", "with-specs"]);
+		expect(changed.out).toContain("spec drift: 2 changed");
+	});
+
+	test("CLI spec review looks for the name that is on disk", async () => {
+		const upper = { "specs/Rooms.yaml": BASELINE_SPEC, "specs/Rooms.bindings.yaml": BASELINE_BINDINGS };
+		const repo = createProjectDir("letter-case", { ...codeOnly, ...upper });
+		const baseDir = createProjectDir("letter-case-base", { ...codeOnly, ...upper });
+		git(repo, "init", "-q", "-b", "main");
+		commit(repo);
+		const ignoresCase = existsSync(join(repo, spec));
+		for (const baseline of [
+			["--base", "main"],
+			["--base-dir", baseDir],
+		]) {
+			const res = await run(repo, [...args, ...baseline]);
+			if (ignoresCase) expect(res.out).toContain("spec drift: 0 changed · 0 removed baseline · 0 added");
+			else expect(res.err).toContain("cannot read file");
+		}
+	});
+
+	test("CLI spec review never takes a name that differs in letter case for a new one", async () => {
+		const { root } = await createNewSpec("--base", { ...codeOnly, "SPECS/rooms.yaml": BASELINE_SPEC });
+		const ignoresCase = !readdirSync(root).includes("specs");
+		// A disk that ignores case keeps one folder; give it the new name.
+		if (ignoresCase) renameSync(join(root, "SPECS"), join(root, "specs"));
+		const res = await run(root, [...args, "--base", "main"]);
+		if (ignoresCase) expect(res.out).toContain("spec drift: 0 changed · 0 removed baseline · 0 added");
+		else expect(res.err).toContain(`cannot read "main:${spec}": the name there is "SPECS", not "specs"`);
+	});
+
+	test("CLI spec review finds an accented name in either Unicode form", async () => {
+		const nfc = "specs/reuni\u00f3n.yaml";
+		const nfd = nfc.normalize("NFD");
+		for (const [inBaseline, onDisk] of [
+			[nfc, nfd],
+			[nfd, nfc],
+		] as const) {
+			const repo = createProjectDir("unicode", { ...codeOnly, [inBaseline]: BASELINE_SPEC });
+			const baseDir = createProjectDir("unicode-base", { ...codeOnly, [inBaseline]: BASELINE_SPEC });
+			git(repo, "init", "-q", "-b", "main");
+			git(repo, "config", "core.precomposeunicode", "false");
+			commit(repo);
+			rmSync(join(repo, inBaseline));
+			write(repo, { [onDisk]: BASELINE_SPEC });
+			for (const typed of existsSync(join(repo, inBaseline)) ? [nfc, nfd] : [onDisk]) {
+				for (const baseline of [
+					["--base", "main"],
+					["--base-dir", baseDir],
+				]) {
+					const res = await run(repo, ["review", typed, ...baseline]);
+					expect(res.out).toContain("spec drift: 0 changed · 0 removed baseline · 0 added");
+				}
+			}
+		}
+	});
+
+	for (const mode of ["--base", "--base-dir"] as const) {
+		test(`CLI spec review ${mode} finds the baseline when the change adds a link to it`, async () => {
+			const { root, baseline } = await createNewSpec(mode, { ...codeOnly, "docs/rooms.yaml": BASELINE_SPEC });
+			rmSync(join(root, "specs"), { recursive: true });
+			symlinkSync("docs", join(root, "specs"));
+			const res = await run(root, ["review", spec, mode, baseline]);
+			expect(res.out).toContain("spec drift: 0 changed · 0 removed baseline · 0 added");
+		});
+	}
+
+	test("CLI spec review --base says what a baseline that is not a file is", async () => {
+		for (const rel of [spec, bindings]) {
+			const { root } = await createNewSpec("--base", BASELINE_FILES);
+			rmSync(join(root, rel));
+			symlinkSync("../NOTES.md", join(root, rel));
+			commit(root);
+			git(root, "tag", "link");
+			rmSync(join(root, rel));
+			write(root, { [`${rel}/file.md`]: "" });
+			commit(root);
+			git(root, "tag", "folder");
+			rmSync(join(root, rel), { recursive: true });
+			write(root, BASELINE_FILES);
+			const link = await run(root, [...args, "--base", "link"]);
+			expect(link.err).toContain(`cannot read "link:${rel}": "${rel}" is a symbolic link there, not a file`);
+			const folder = await run(root, [...args, "--base", "folder"]);
+			expect(folder.err).toContain(`cannot read "folder:${rel}": "${rel}" is a folder there, not a file`);
+			expect([link.exitCode, folder.exitCode]).toEqual([1, 1]);
+		}
+	});
+
+	test("CLI spec review accepts a ref that starts with a dash, and prints Git errors without a stack trace", async () => {
+		const { root } = await createNewSpec("--base", codeOnly);
+		git(root, "update-ref", "refs/heads/-odd", "main");
+		expect((await run(root, [...args, "--base=-odd"])).out).toContain("no spec at -odd:");
+		const bin = join(import.meta.dir, "../src/bin.ts");
+		for (const rest of [
+			["--base", "nope"],
+			["--base", "nope", "--base-spec", spec, "--base-bindings", bindings],
+			["--base", "nope", "--base-spec", spec, "--base-bindings", bindings, "--changed", "src/booking.ts"],
+		]) {
+			const res = Bun.spawnSync(["bun", bin, "spec", ...args, ...rest], { cwd: root, stderr: "pipe" });
+			const err = Bun.stripANSI(res.stderr.toString());
+			expect(err).toStartWith("error: ");
+			expect(err).toContain('"nope"');
+			expect(err).not.toMatch(/^\s+at /m);
+			expect(res.exitCode).toBe(1);
+		}
+	});
+
+	test.skipIf(process.getuid?.() === 0)("CLI spec review --base-dir reports a folder it may not read", async () => {
+		for (const mode of [0o000, 0o400]) {
+			const { root, baseline } = await createNewSpec("--base-dir", BASELINE_FILES);
+			chmodSync(join(baseline, "specs"), mode);
+			const res = await run(root, [...args, "--base-dir", baseline]);
+			chmodSync(join(baseline, "specs"), 0o700);
+			expect(res.err).toContain(`cannot read "${baseline}:${spec}": `);
+			expect(res.exitCode).toBe(1);
+		}
 	});
 });
