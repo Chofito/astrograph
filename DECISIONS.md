@@ -7,6 +7,17 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 
 ---
 
+**2026-12-31 — Continuation handles carry their whole query and are refused on any other revision.**
+*Why:* an agent that lost its context, or a second agent, must be able to continue from one string.
+A server-side cursor would need state that dies with the process. An `offset` alone needs the original
+arguments. So `rules` handles hold project-relative paths, the target and the position, never `#id`s.
+They are plain text: base64 is about a third longer and hides what is being reopened. Order depends on evidence
+and source, so an offset from another revision would silently skip or repeat rules. Any changed input
+therefore refuses the handle and prints the query to run again. A checksum catches a mistyped handle.
+The price is that every edit, even an unrelated one, expires open handles along with the evidence.
+*Revisit if:* the [review pilot](https://github.com/Chofito/astrograph/issues/38) shows agents
+restarting queries often enough to justify invalidating by affected operation.
+
 **2026-12-18 — Evaluate changes against independently reviewed examples.**
 *Why:* an agent can update a rule, implementation, test and documentation in one patch and
 still reverse a product decision. Start with named inputs and expected outcomes approved

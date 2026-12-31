@@ -48,6 +48,7 @@ astrograph impact "App\Models\Order::total"       # transitive dependents, befor
 astrograph affected src/checkout/cart.ts src/lib/format.ts # dependents, candidate tests, shared setup & fallbacks
 astrograph trace CheckoutPage PaymentGateway.charge
 astrograph outline src/checkout/cart.ts          # signatures + line ranges, no bodies
+astrograph rules src/rooms.ts:Rooms.create --spec rooms.yaml --bindings bindings.yaml # approved rules & missing evidence
 astrograph node OrderRepository --include-code
 astrograph explore cart coupon discount           # source blocks grouped by file
 astrograph files src/checkout
@@ -80,7 +81,7 @@ id from previous output (`#123`). Run `astrograph <command> --help` for each com
 
 Tools: `astrograph_context`, `astrograph_outline`, `astrograph_search`, `astrograph_node`,
 `astrograph_callers`, `astrograph_callees`, `astrograph_impact`, `astrograph_affected`,
-`astrograph_trace`, `astrograph_explore`, `astrograph_files`, `astrograph_status`. They are the same operations as the
+`astrograph_rules`, `astrograph_trace`, `astrograph_explore`, `astrograph_files`, `astrograph_status`. They are the same operations as the
 CLI commands. The server re-syncs changed files before answering, so there is no daemon or watcher
 to run.
 
@@ -96,6 +97,8 @@ For a small first response, call `astrograph_context` with `includeCode: false` 
   ([#40](https://github.com/Chofito/astrograph/issues/40)).
 - **`outline`** shows what a file, directory or class contains (signatures and line ranges, no
   bodies), so an agent reads only the lines it needs.
+- **Handles.** `rules` ends with `resume=ag1~…` instead of an offset. The handle alone continues,
+  reopens or expands the answer, also in a new session ([details](#specs-experimental)).
 - **Line-numbered source** (`72│ async updateItemV2(…`), so edits and follow-up reads can target lines.
 - **Cost in the footer:** each MCP answer ends with `— ≈1.2k tokens · 2583 files indexed, synced 3s ago`.
 
@@ -275,6 +278,48 @@ The report is bounded by `--max-tokens` (default `3000`) and grouped by rule and
 - Lists affected unchanged callers and candidate tests (reusing `affected`, labeling `[inferred]`
   edges), removed baseline symbols with their baseline callers, and relevant docs and decisions.
 - Private helper renames and untouched Markdown files generate no drift warnings.
+
+**Rules for a task (experimental).** Before editing, look up what governs a rule ID, an operation ID
+or a mapped symbol. The same query is the `astrograph_rules` MCP tool:
+
+```bash
+astrograph rules src/rooms.ts:Rooms.reschedule \
+  --spec specs/rooms.yaml --bindings specs/bindings.yaml --evidence .astrograph/evidence.json
+```
+
+```
+Rules for symbol src/rooms.ts:Rooms.reschedule: 1 rule/operation pair(s), 1 mismatch
+spec specs/rooms.yaml sha256:921d890d0525 · source git:c4135e663579 · evidence .astrograph/evidence.json
+Bindings are static links, not evidence. Editing source makes 1 current observation(s) stale.
+
+1. [mismatch] rooms.turnover · rooms.reschedule — Minimum 15-minute room turnover
+   static binding: bound to src/rooms.ts:Rooms.reschedule (method, lines 6-8)
+   observations: 1 mismatch, 2 missing
+   - 14 minutes between bookings is rejected: expected {"allowed":false,…
+   …
+End of list; showing 1–1 of 1. Reopen with resume=ag1~specs/rooms.yaml~…~263387
+Expand one entry: same resume plus item=<number> view=cases|logs|code.
+```
+
+- **Order.** Contradictions, then errors, stale, missing, uncovered and skipped cases, then passes.
+  Ties go to unresolved bindings, then rule and operation ID. What does not fit is counted by outcome.
+- **Summaries only.** Full inputs and results (`view=cases`), recorded observations (`view=logs`)
+  and the bound source (`view=code`) are separate requests. Each can be read to the end by
+  following its handles.
+- **Unmatched observations.** An observation of a selected rule and operation whose case is no longer
+  in the spec never counts as a result. Its entry says so, and `item=<n> view=logs` shows it.
+- **Budget.** `--max-tokens` (default `1500`) is a limit on the whole answer, handle included. When
+  one entry does not fit, the header and the entry switch to a short form that keeps the status, the
+  handle and a list of what was cut. If that is still too long, the query fails and names the budget
+  to retry with. Around 200 is usually enough. MCP adds its one-line footer on top.
+- **Resuming.** A handle holds the file paths, target, view, position and short digests of the spec,
+  source, bindings and evidence. It works in a new process or another checkout of the same revision,
+  provided the evidence file is there too. If any of those inputs changed it is refused, with the
+  query to run again. That includes any uncommitted edit.
+- **Paths** are relative to the project root and must stay inside the project. Keep the evidence file
+  in `.astrograph/`: elsewhere, an untracked file changes the source revision and makes its own
+  observations stale.
+- A symbol without a binding is reported as unmapped, never as free of rules.
 
 ## How it works
 

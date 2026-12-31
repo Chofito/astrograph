@@ -15,6 +15,7 @@ import {
 	formatTrace,
 	type Page,
 } from "./format";
+import { queryRules, TARGET_KINDS, type TargetKind, VIEWS, type View } from "./spec";
 
 export interface Param {
 	type: "string" | "number" | "boolean" | "string[]";
@@ -33,6 +34,8 @@ export interface Tool {
 	title: string;
 	description: string;
 	params: Record<string, Param>;
+	/** Sync before every call, not at most every 2 s: the answer names the exact revision it describes. */
+	alwaysSync?: boolean;
 	run(graph: Graph, args: Args): string;
 }
 
@@ -272,6 +275,46 @@ export const TOOLS: Tool[] = [
 					: [];
 			return formatAffected(graph.affected(files, { depth: num(a.depth, 3) }), page(a, 100), num(a.maxTokens, 2500));
 		},
+	},
+	{
+		name: "rules",
+		title: "Astrograph Rules",
+		description:
+			"Before editing: the approved rules that govern a rule ID, operation or mapped symbol, what was observed at this revision and what is unverified. Summaries first; one resume handle continues or expands them, also in a new session.",
+		alwaysSync: true,
+		params: {
+			target: {
+				type: "string",
+				description: "Rule ID, operation ID, or symbol (path:qualifiedName). Required unless resume is given.",
+				positional: true,
+			},
+			spec: { type: "string", description: "Rule spec YAML, relative to the project root." },
+			bindings: { type: "string", description: "Operation bindings YAML. Required for a symbol target." },
+			evidence: { type: "string", description: "Observations file. Without it every case is reported missing." },
+			kind: { type: "string", description: "What target names, when it is ambiguous.", enum: [...TARGET_KINDS] },
+			resume: { type: "string", description: "Handle from an earlier answer; replaces every parameter above." },
+			item: { type: "number", description: "Expand only this numbered entry." },
+			view: {
+				type: "string",
+				description: "cases (inputs, expected, observed), logs or code. Default summary.",
+				enum: [...VIEWS],
+			},
+			offset: { type: "number", description: "Start at this row instead of where the handle continues." },
+			maxTokens: budget(1500),
+		},
+		run: (graph, a) =>
+			queryRules(graph, {
+				target: str(a.target),
+				kind: str(a.kind) as TargetKind | undefined,
+				spec: str(a.spec),
+				bindings: str(a.bindings),
+				evidence: str(a.evidence),
+				resume: str(a.resume),
+				view: str(a.view) as View | undefined,
+				item: a.item as number | undefined,
+				offset: a.offset as number | undefined,
+				maxTokens: num(a.maxTokens, 1500),
+			}),
 	},
 	{
 		name: "trace",
