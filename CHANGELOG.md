@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Context reserves space for ranked symbol headings before adding source. Trace identifies the
+  file and line of each reference and the method responsible for a class hop.
+
 - New `docs` command and `astrograph_docs` tool: search the project's tracked Markdown and MDX with up to
   five short queries, for example to learn why something was decided. Each result has its file, lines
   and headings, the lines that match and a citation of the whole passage. It works without an index

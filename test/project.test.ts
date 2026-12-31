@@ -588,6 +588,18 @@ describe("queries", () => {
 		expect(tiny).not.toContain("[inferred]");
 	});
 
+	test("a class hop points at the member call, not the declaration", () => {
+		const text = run("trace", { from: "UserRepo", to: "Database.query" });
+		expect(text).toContain("via UserRepo.find at src/repo.ts:11");
+		expect(text.split("→")).toHaveLength(2);
+	});
+	test("context preserves the next heading when the first line cannot fit", () => {
+		const text = run("context", { task: "wideTable wideSmall", maxTokens: 350 });
+		expect(text).toContain("wideTable  src/wide.ts:1");
+		expect(text).toContain("wideSmall  src/wide.ts:2");
+		expect(text).not.toContain("a".repeat(500));
+		expect(estimateTokens(text)).toBeLessThanOrEqual(350);
+	});
 	test("trace finds the call path", () => {
 		const from = project.graph.lookup("App").symbol;
 		const to = project.graph.lookup("Database.query").symbol;

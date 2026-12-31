@@ -40,13 +40,13 @@ bun run install:local   # compiles dist/astrograph and copies it to ~/.local/bin
 ```bash
 cd my-project
 astrograph init                                   # creates .astrograph/ and indexes
-astrograph context "how does checkout work"       # ranked symbols + callers/callees + source
+astrograph context "how does checkout work"       # ranked symbols first, then details as space permits
 astrograph search Cart
 astrograph callers CartService.addItem
 astrograph callees CheckoutController
 astrograph impact "App\Models\Order::total"       # transitive dependents, before you edit
 astrograph affected src/checkout/cart.ts src/lib/format.ts # dependents, candidate tests, shared setup & fallbacks
-astrograph trace CheckoutPage PaymentGateway.charge
+astrograph trace CheckoutPage PaymentGateway.charge  # caller file and line per hop
 astrograph outline src/checkout/cart.ts          # signatures + line ranges, no bodies
 astrograph rules src/rooms.ts:Rooms.create --spec rooms.yaml --bindings bindings.yaml # approved rules & missing evidence
 astrograph node OrderRepository --include-code

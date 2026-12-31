@@ -231,7 +231,8 @@ class's members (leaving out calls the class makes itself). Each is counted unde
 - **One tool catalog.** A new query is added once in `tools.ts`; it becomes a CLI command and an
   MCP tool.
 - **Reference paths are static.** `trace` follows non-type references and can expand a class
-  through any of its members. A path alone cannot establish runtime order, branch selection
+  through any of its members. Each predecessor records both the vertex visited and the symbol
+  containing the reference, so the displayed location identifies the member that made the call. A path alone cannot establish runtime order, branch selection
   or whether a caller used a result.
 - **Output is for agents.** Results include `path:line` and temporary `#id`s for follow-up calls.
   Budgeted renderers use `Out` in `format.ts` to fit lists and line-numbered source into an

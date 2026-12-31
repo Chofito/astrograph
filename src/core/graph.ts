@@ -93,7 +93,14 @@ export interface ImpactEntry {
 	resolution: Resolution;
 }
 
+interface Hop {
+	parent: number;
+	source: number;
+	line: number;
+}
+
 export interface TraceStep {
+	caller?: SymbolInfo;
 	symbol: SymbolInfo;
 	line: number | null;
 }
@@ -761,7 +768,7 @@ export class Graph {
 
 	/** Shortest reference path from one symbol to another (breadth-first). */
 	trace(from: SymbolInfo, to: SymbolInfo, maxDepth = 6): TraceStep[] | undefined {
-		const prev = new Map<number, { id: number; line: number } | null>([[from.id, null]]);
+		const prev = new Map<number, Hop | null>([[from.id, null]]);
 		let frontier = [from.id];
 		const edges = this.db.prepare<{ target: number; line: number }, [number]>(
 			"SELECT target_id AS target, line FROM refs WHERE from_id = ? AND target_id IS NOT NULL AND kind != 'type'",
@@ -773,7 +780,7 @@ export class Graph {
 				for (const source of [id, ...this.memberIds(id)]) {
 					for (const edge of edges.all(source)) {
 						if (prev.has(edge.target)) continue;
-						prev.set(edge.target, { id, line: edge.line });
+						prev.set(edge.target, { parent: id, source, line: edge.line });
 						if (edge.target === to.id) return this.buildPath(prev, to.id);
 						next.push(edge.target);
 					}
@@ -1492,24 +1499,20 @@ export class Graph {
 			.map((s) => ({ ...s, exported: s.exported === 1 }));
 	}
 
-	private buildPath(prev: Map<number, { id: number; line: number } | null>, end: number): TraceStep[] {
-		const steps: { id: number; line: number | null }[] = [];
-		let current: number | undefined = end;
-		let line: number | null = null;
-		while (current !== undefined) {
-			const link = prev.get(current);
-			steps.unshift({ id: current, line });
-			line = link?.line ?? null;
-			current = link?.id;
-		}
-		// Each step carries the line where it calls the next one.
-		const symbols = new Map(this.byIds(steps.map((s) => s.id)).map((s) => [s.id, s]));
-		const out: TraceStep[] = [];
-		for (let i = 0; i < steps.length; i++) {
-			const symbol = symbols.get(steps[i]?.id as number);
-			if (symbol) out.push({ symbol, line: i + 1 < steps.length ? (steps[i + 1]?.line ?? null) : null });
-		}
-		return out;
+	private buildPath(prev: Map<number, Hop | null>, end: number): TraceStep[] {
+		const route: Hop[] = [];
+		for (let hop = prev.get(end); hop; hop = prev.get(hop.parent)) route.push(hop);
+		const ids = new Set([end, ...route.flatMap((h) => [h.parent, h.source])]);
+		const symbols = new Map(this.byIds([...ids]).map((s) => [s.id, s]));
+		const get = (id: number) => {
+			const symbol = symbols.get(id);
+			if (!symbol) throw new Error("Missing symbol in reference path");
+			return symbol;
+		};
+		return [
+			...route.reverse().map((h) => ({ symbol: get(h.parent), caller: get(h.source), line: h.line })),
+			{ symbol: get(end), line: null },
+		];
 	}
 }
 

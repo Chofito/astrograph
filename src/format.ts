@@ -585,9 +585,13 @@ export function formatTrace(
 		if (!ambiguous?.total) return `No reference ${none}`;
 		return `No resolved reference ${none}\n${ambiguousCalleesNote(from, ambiguous)}`;
 	}
-	const lines = [`Path from ${from.qualifiedName} to ${to.qualifiedName} (${steps.length - 1} hop(s)):`];
+	const lines = [
+		`Static reference path from ${from.qualifiedName} to ${to.qualifiedName} (${steps.length - 1} hop(s)):`,
+	];
 	steps.forEach((step, i) => {
-		const at = step.line !== null ? `  → next at line ${step.line}` : "";
+		const source = step.caller ?? step.symbol;
+		const via = source.id === step.symbol.id ? "" : ` via ${source.qualifiedName}`;
+		const at = step.line === null ? "" : `  → next${via} at ${source.path}:${step.line}`;
 		lines.push(`  ${i + 1}. ${symbolLine(step.symbol)}${at}`);
 	});
 	return lines.join("\n");
@@ -597,23 +601,29 @@ export function formatContext(task: string, entries: ContextEntry[], maxTokens: 
 	if (entries.length === 0)
 		return `No indexed symbols relate to "${task}". Try astrograph_search with a specific name.`;
 	const out = new Out(maxTokens).add(`Context for "${task}" — ${entries.length} symbol(s), most relevant first:`);
-	const signatureOnly: SymbolInfo[] = [];
-	entries.forEach((e, i) => {
-		const head = [`## ${symbolLine(e.symbol)}  (lines ${e.symbol.startLine}-${e.symbol.endLine})`];
-		if (e.callers.length > 0) head.push(`called by: ${e.callers.join(", ")}`);
-		if (e.callees.length > 0) head.push(`calls: ${e.callees.join(", ")}`);
-		// Keep ~60 tokens per remaining entry so later symbols still get a header.
-		const room = out.left - estimateTokens(head.join("\n")) - 60 * (entries.length - i - 1);
-		if (e.code && room >= 120) {
-			out.fit(["", ...head, codeBlock(e.symbol, e.code, room)].join("\n"));
-		} else if (!out.fit(["", ...head, `signature: ${e.symbol.signature}`].join("\n"))) {
-			signatureOnly.push(e.symbol);
+	// Reserve the actual size of every remaining heading before spending on source.
+	const headings = entries.map(
+		({ symbol }) => `\n## ${symbolLine(symbol)}  (lines ${symbol.startLine}-${symbol.endLine})`,
+	);
+	const costs = headings.map((h) => estimateTokens(h) + 1);
+	let remaining = costs.reduce((a, b) => a + b, 0);
+	let omitted = 0;
+	for (const [i, entry] of entries.entries()) {
+		const heading = headings[i] ?? "";
+		remaining -= costs[i] ?? 0;
+		if (!out.fit(heading)) {
+			omitted++;
+			continue;
 		}
-	});
-	if (signatureOnly.length > 0) {
-		out.add("", `Budget reached; also relevant (raise maxTokens or use astrograph_node):`);
-		listSymbols(out, signatureOnly);
+		const detail = (text: string) => estimateTokens(text) + 1 + remaining <= out.left && out.fit(text);
+		if (entry.callers.length) detail(`called by: ${entry.callers.join(", ")}`);
+		if (entry.callees.length) detail(`calls: ${entry.callees.join(", ")}`);
+		const room = out.left - remaining;
+		if (entry.code && room > 40 && detail(codeBlock(entry.symbol, entry.code, room - 40))) continue;
+		if (entry.code) detail(`Source omitted (budget). Use astrograph_node #${entry.symbol.id}`);
+		detail(`signature: ${entry.symbol.signature}`);
 	}
+	if (omitted) out.add(`Budget reached … and ${omitted} more; raise maxTokens.`);
 	return out.toString();
 }
 
