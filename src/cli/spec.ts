@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { findProjectRoot, Project, type SymbolInfo } from "../core";
 import {
@@ -345,6 +345,14 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 
 	const proposedDir = resolve(ctx.cwd, stringValue(parsed.values, "path") ?? ".");
 	const baseDir = baseDirOpt ? resolve(ctx.cwd, baseDirOpt) : undefined;
+	for (const [option, dir] of [
+		["--path", proposedDir],
+		["--base-dir", baseDir],
+	] as const) {
+		if (dir && !statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+			throw new CliError(`${option} "${dir}" is not a directory`);
+		}
+	}
 	const depthStr = stringValue(parsed.values, "depth");
 	const maxTokensStr = stringValue(parsed.values, "max-tokens");
 	const depth = depthStr !== undefined ? Number(depthStr) : 3;

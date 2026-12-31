@@ -740,4 +740,18 @@ describe("change review — paths through symbolic links", () => {
 			expect(res.exitCode).toBe(1);
 		}
 	});
+
+	test("CLI spec review names a project or baseline path that is not a directory", async () => {
+		const { real } = createLinkedRepo();
+		const missing = `${real}-missing`;
+		for (const [rest, message] of [
+			[["--base", "HEAD", "--path", missing], `--path "${missing}" is not a directory`],
+			[["--base", "HEAD", "--path", join(real, spec)], `--path "${join(real, spec)}" is not a directory`],
+			[["--base-dir", missing, "--base-spec", spec], `--base-dir "${missing}" is not a directory`],
+		] as const) {
+			const res = await review(real, spec, bindings, [...rest]);
+			expect(res.text).toContain(message);
+			expect(res.exitCode).toBe(1);
+		}
+	});
 });
