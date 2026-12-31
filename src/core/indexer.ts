@@ -140,7 +140,7 @@ class Writer {
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		);
 		this.ref = db.prepare(
-			"INSERT INTO refs (file_id, from_id, kind, name, receiver, hints, line) VALUES (?, ?, ?, ?, ?, ?, ?)",
+			"INSERT INTO refs (file_id, from_id, kind, name, receiver, root, hints, line) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
 		);
 		this.imp = db.prepare("INSERT INTO imports (file_id, local, imported, source, reexport) VALUES (?, ?, ?, ?, ?)");
 		this.testFallback = db.prepare(
@@ -180,7 +180,16 @@ class Writer {
 		}
 		for (const r of extraction.refs) {
 			const fromId = r.from === null ? null : (ids[r.from] ?? null);
-			this.ref.run(fileId, fromId, r.kind, r.name, r.receiver, r.hints ? r.hints.join("\n") : null, r.line);
+			this.ref.run(
+				fileId,
+				fromId,
+				r.kind,
+				r.name,
+				r.receiver,
+				r.root ?? null,
+				r.hints ? r.hints.join("\n") : null,
+				r.line,
+			);
 		}
 		for (const i of extraction.imports) {
 			this.imp.run(fileId, i.local, i.imported, i.source, i.reexport ? 1 : 0);

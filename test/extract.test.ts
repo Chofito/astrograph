@@ -118,22 +118,44 @@ describe("typescript", () => {
 		]);
 	});
 
-	test("complex receivers are marked unknown, with the chain's root", () => {
-		const x = extract(
-			"typescript",
-			`export function f() {
-				items().filter(Boolean);
-				z.string().min(1);
-				new Date().getTime();
-				(await load())!.rows[0].trim();
-				[1, 2].includes(1);
-			}`,
-		);
-		expect(refs(x)).toContain("f call ?items.filter");
-		expect(refs(x)).toContain("f call ?z.min");
-		expect(refs(x)).toContain("f call ?Date.getTime");
-		expect(refs(x)).toContain("f call ?load.trim");
-		expect(refs(x)).toContain("f call ?.includes");
+	test("complex receivers are marked unknown, not bare calls", () => {
+		const x = extract("typescript", "export function f() { items().filter(Boolean); }");
+		expect(refs(x)).toContain("f call ?.filter");
+	});
+
+	test("references record the free name they start from", () => {
+		const roots = (lang: "typescript" | "javascript", source: string) =>
+			extract(lang, source).refs.flatMap((r) => (r.kind === "call" ? [`${r.name}<${r.root ?? ""}`] : []));
+		expect(
+			roots(
+				"typescript",
+				`export async function f() {
+					z.string().min();
+					new Date().getTime();
+					(await load())!.rows[0]?.trim();
+					process.env.HOME.at();
+					[1].includes();
+					this.a.b();
+					(raw as Foo).cast();
+					const qc = useClient();
+					qc.direct();
+					qc.a().chained();
+				}`,
+			),
+		).toEqual([
+			...["min<z", "string<z", "getTime<Date", "trim<load", "load<load", "at<process", "includes<", "b<"],
+			...["cast<", "useClient<useClient", "direct<useClient", "chained<", "a<useClient"],
+		]);
+		// The JS grammar has its own parameter nodes.
+		expect(
+			roots(
+				"javascript",
+				`function f(a, { b, c: [d] }, e = 1, ...g) { a.m(); b.m(); c.m(); d.m(); e.m(); g.m(); }
+				const h = i => i.m();
+				const k = function l() { l.m(); };
+				function n() { o.m(); for (var o of []) {} { class p {} p.m(); } p.m(); }`,
+			),
+		).toEqual(["m<", "m<", "m<c", "m<", "m<", "m<", "m<", "m<", "m<", "m<", "m<p"]);
 	});
 
 	test("imports, require and re-exports", () => {

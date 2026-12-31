@@ -20,6 +20,7 @@ interface RefRow {
 	kind: string;
 	name: string;
 	receiver: string | null;
+	root: string | null;
 	hints: string | null;
 }
 
@@ -56,6 +57,9 @@ const GLOBALS = new Set(
 		"afterAll jest vi"
 	).split(" "),
 );
+
+/** Globals that lead back to project code: `require("./x").run()`, `module.exports.run()`. */
+const MODULE_GLOBALS = new Set(["require", "module", "exports"]);
 
 /**
  * Method names so common on built-ins that matching `x.name()` to the one
@@ -166,7 +170,7 @@ class Linker {
 	/** Resolves matching refs page by page, so memory stays flat on large repos. */
 	resolvePages(where: string, heritage: boolean) {
 		const page = this.db.prepare<RefRow, [number]>(
-			`SELECT id, file_id, from_id, kind, name, receiver, hints FROM refs WHERE id > ? AND ${where} ORDER BY id LIMIT 5000`,
+			`SELECT id, file_id, from_id, kind, name, receiver, root, hints FROM refs WHERE id > ? AND ${where} ORDER BY id LIMIT 5000`,
 		);
 		const update = this.db.prepare("UPDATE refs SET target_id = ?, resolution = ? WHERE id = ?");
 		const parents: [number | null, Outcome][] = [];
@@ -197,6 +201,8 @@ class Linker {
 	private resolveJs(ref: RefRow): Outcome {
 		const kinds = kindsFor(ref.kind);
 		const { receiver, name } = ref;
+		// A parameter or local hides the file-level name, so it says nothing about a package or a global.
+		const shadowed = ref.root !== (receiver ?? name);
 
 		// The extractor knew the receiver's declared type (`x: Foo`, `new Foo()`, typed field).
 		if (ref.hints) {
@@ -213,11 +219,11 @@ class Linker {
 			const local = this.pick(this.topLevel.get(ref.file_id)?.get(name), kinds);
 			if (local !== undefined) return exact(local);
 			const binding = this.imports.get(ref.file_id)?.get(name);
-			if (binding)
-				return this.fromExport(
-					this.importTarget(binding, binding.imported === "*" ? "default" : binding.imported, kinds),
-				);
-			if (GLOBALS.has(name)) return external();
+			if (binding) {
+				const hit = this.importTarget(binding, binding.imported === "*" ? "default" : binding.imported, kinds);
+				return hit === "external" && shadowed ? unresolved() : this.fromExport(hit);
+			}
+			if (GLOBALS.has(name)) return shadowed ? unresolved() : external();
 			// Without imports the file is a script: globals may live anywhere.
 			if (!this.imports.has(ref.file_id)) return this.byNameFallback(name, kinds);
 			return unresolved();
@@ -244,34 +250,48 @@ class Linker {
 		}
 
 		if (IDENTIFIER.test(receiver)) {
-			const binding = this.imports.get(ref.file_id)?.get(receiver);
-			if (binding) {
-				if (binding.imported === "*") return this.fromExport(this.importTarget(binding, name));
-				const owner = this.importTarget(binding, binding.imported);
-				if (owner === "external") return external();
-				if (owner !== undefined) {
-					const hit = this.memberOfValue(owner, name);
-					if (hit !== undefined) return hit;
-				}
-			}
-			const local = this.pick(this.topLevel.get(ref.file_id)?.get(receiver));
-			if (local !== undefined) {
-				const hit = this.memberOfValue(local, name);
-				if (hit !== undefined) return hit;
-			}
-			if (!binding && local === undefined && GLOBALS.has(receiver)) return external();
+			const hit = this.memberOfName(ref.file_id, receiver, name);
+			if (hit !== undefined && !(shadowed && hit.resolution === "external")) return hit;
 		}
-		// `z.string().min()`, `expect(x).toBe()`: a chain that starts at a package or a global leaves the project.
-		const root = receiver.startsWith("?") ? receiver.slice(1) : receiver.split(".", 1)[0];
-		if (root && root !== "this" && root !== "super" && this.isExternalName(ref.file_id, root)) return external();
-		return BUILTIN_MEMBERS.has(name) ? external() : this.memberFallback(name);
+		if (BUILTIN_MEMBERS.has(name)) return external();
+		// The project first: a package call can return a project object (`container.resolve(UserService).save()`).
+		const guess = this.memberFallback(name);
+		if (guess.resolution !== "unresolved" || ref.root === null) return guess;
+		return this.isExternalRoot(ref.file_id, ref.root, receiver === ref.root) ? external() : guess;
 	}
 
-	/** A name bound to a package import, or an unshadowed runtime global. */
-	private isExternalName(fileId: number, name: string): boolean {
-		const binding = this.imports.get(fileId)?.get(name);
-		if (binding) return binding.resolved_file_id === null;
-		return GLOBALS.has(name) && !this.topLevel.get(fileId)?.has(name);
+	/** `x.name()` where `x` is an import, a top-level declaration or a runtime global. */
+	private memberOfName(fileId: number, receiver: string, name: string): Outcome | undefined {
+		const binding = this.imports.get(fileId)?.get(receiver);
+		if (binding) {
+			if (binding.imported === "*") return this.fromExport(this.importTarget(binding, name));
+			const owner = this.importTarget(binding, binding.imported);
+			if (owner === "external") return external();
+			if (owner !== undefined) {
+				const hit = this.memberOfValue(owner, name);
+				if (hit !== undefined) return hit;
+			}
+		}
+		const local = this.pick(this.topLevel.get(fileId)?.get(receiver));
+		if (local !== undefined) return this.memberOfValue(local, name);
+		return !binding && GLOBALS.has(receiver) ? external() : undefined;
+	}
+
+	/**
+	 * Whether a chain that starts at `name` starts outside the project: a package import (also through a
+	 * local barrel) or a runtime global. With `isReceiver`, a constant `x = f()` counts when `f` does.
+	 */
+	private isExternalRoot(fileId: number, name: string, isReceiver: boolean): boolean {
+		let target: ExportHit = this.pick(this.topLevel.get(fileId)?.get(name));
+		if (target === undefined) {
+			const binding = this.imports.get(fileId)?.get(name);
+			if (!binding) return GLOBALS.has(name) && !MODULE_GLOBALS.has(name);
+			target = this.importTarget(binding, binding.imported === "*" ? "default" : binding.imported);
+		}
+		if (target === "external") return true;
+		const symbol = isReceiver && target !== undefined ? this.symbols.get(target) : undefined;
+		if (!symbol?.return_type?.startsWith("()")) return false;
+		return this.isExternalRoot(symbol.file_id, symbol.return_type.slice(2), false);
 	}
 
 	/** `Foo.bar()` on a class, or `foo.bar()` on a constant whose type is known (`const foo = new Foo()`). */
@@ -302,8 +322,6 @@ class Linker {
 		if (typeName.startsWith("()")) {
 			// `x = f()`: type x by f's declared return type, looked up in f's own file.
 			const fn = this.resolveTypeName(fileId, typeName.slice(2), depth + 1);
-			// A value returned by a package function (`const qc = useQueryClient()`) is the package's.
-			if (fn === "external") return "external";
 			const s = typeof fn === "number" ? this.symbols.get(fn) : undefined;
 			if (!s?.return_type || depth > 3) return undefined;
 			return this.resolveTypeName(s.file_id, s.return_type, depth + 1);
@@ -346,8 +364,9 @@ class Linker {
 		const local = this.pickPreferring(this.topLevel.get(fileId)?.get(name), kinds);
 		if (local !== undefined) return local;
 		const binding = this.imports.get(fileId)?.get(name);
-		if (!binding || binding.imported === "*") return undefined;
+		if (!binding) return undefined;
 		if (binding.resolved_file_id === null) return "external";
+		if (binding.imported === "*") return undefined;
 		return this.resolveExport(binding.resolved_file_id, binding.imported, depth + 1, kinds);
 	}
 

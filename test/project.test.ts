@@ -52,19 +52,72 @@ const FILES: Record<string, string> = {
 		export function listUsers(ids: string[]): UserDto[] {
 			return ids.filter((id) => UserStatus.options.includes(id)).map(toUserDto);
 		}`,
-	"src/validate.ts": `
-		import { z } from "zod";
-		import { useQueryClient } from "@tanstack/react-query";
-		class Rule { check(v: string) { return v; } }
-		const makeRule = () => new Rule();
-		export function validate(input: string) {
-			z.string().min(1).parse(input);
-			new Date().getTime();
-			const qc = useQueryClient();
-			qc.invalidateQueries();
-			makeRule().check(input);
-			mystery().check(input);
-		}`,
+	"src/services.ts": `
+		export class UserService { saveUser() {} }
+		export class AuthService { logout() {} }
+		export class Config { applySettings() {} }
+		export class Workflow { runStep() {} getStage() { return new Workflow(); } }
+		export class PluginA { install() {} }
+		export class PluginB { install() {} }
+		export class Rule { checkRule(v: string) { return v; } }
+		export const makeRule = () => new Rule();`,
+	"src/schema.ts": `
+		import * as yup from "yup";
+		export { z } from "zod";
+		export { yup };`,
+	"src/chains.ts": `
+		import { inject, container, useContext, useMemo, useQueryClient, z } from "pkg";
+		import * as ns from "pkg";
+		import { UserService, AuthService, Config, Workflow, makeRule } from "./services";
+		import { z as barrelZ, yup } from "./schema";
+		const moduleClient = useQueryClient();
+		const { document } = makeDom();
+
+		export function packageChain(v: string) { z.string().min(1).brand(v); }
+		export function globalChain() { new Date().getTime(); }
+		export function dottedGlobal() { process.env.HOME.padStart(9); }
+		export function packageValue() { const qc = useQueryClient(); qc.invalidateQueries(); }
+		export function modulePackageValue() { moduleClient.invalidateQueries(); }
+		export async function globalValue() { const res = await fetch("/"); res.arrayBuffer(); }
+		export function barrelChain() { barrelZ.string().min(1); }
+		export function barrelValue() { const v = barrelZ.string(); const w = barrelZ(); w.min(1); return v; }
+		export function barrelNamespaceChain() { yup.string().min(1); }
+
+		export function diChain() { container.resolve(UserService).saveUser(); }
+		export function diValue() { const s = inject(UserService); s.saveUser(); }
+		export class DiField { private svc = inject(UserService); run() { this.svc.saveUser(); } }
+		export function hookChain() { useContext(AuthCtx).logout(); }
+		export function hookValue() { const svc = useMemo(() => new AuthService(), []); svc.logout(); }
+		export function ambiguousChain() { container.resolve(TOKEN).install(); }
+		export function localFactory(v: string) { makeRule().checkRule(v); }
+		export function unknownRoot() { mystery().vanish(); }
+
+		export function castChain(raw: string) { (JSON.parse(raw) as Config).applySettings(); }
+		export function castUnknown(raw: string) { (JSON.parse(raw) as Config).vanish(); }
+		export function satisfiesUnknown(raw: string) { (JSON.parse(raw) satisfies Config).vanish(); }
+		export function requireLocal() { require("./services").vanish(); }
+		export function requireValue() { const lib = require("./services"); lib.vanish(); }
+		export function commonJsExports() { module.exports.api.vanish(); }
+
+		export function typedParam(process: Workflow) { process.getStage().runStep(); }
+		export function shadowedChain(process: Unknown) { process.getStage().vanish(); }
+		export function shadowedPlain(process: Unknown) { process.vanish(); }
+		export function shadowedDotted(process: Unknown) { process.env.vanish(); }
+		export function shadowedCall(fetch: () => void) { fetch(); }
+		export function shadowedCallChain(Date: () => Unknown) { Date().vanish(); }
+		export function shadowedImport(z: Unknown) { z.string().vanish(); }
+		export function shadowedImportPlain(z: Unknown) { z.vanish(); }
+		export function shadowedNamespace(ns: Unknown) { ns.vanish(); }
+		export function shadowedFactory(useQueryClient: () => Unknown) { const qc = useQueryClient(); qc.vanish(); }
+		export function shadowedDestructured({ a: { process }, ...document }: Unknown) { process.x().vanish(); document.x().vanish(); }
+		export function shadowedLoop(list: Unknown[]) { for (const process of list) process.x().vanish(); }
+		export function shadowedCatch() { try { f(); } catch (process) { process.x().vanish(); } }
+		export function shadowedHoisted() { process.x().vanish(); if (1) { var process = 1; } function f() {} }
+		export function shadowedClosure(process: Unknown) { return () => process.x().vanish(); }
+		export function shadowedTopLevel() { document.x().vanish(); }
+
+		export function siblingBlock() { { const process = 1; } process.memoryUsage().heapUsed.toFixed(); }
+		export function typeOnlyParam(cb: (process: string) => void) { process.memoryUsage().heapUsed.toFixed(); }`,
 	"src/models/account.ts": `export class Account { close() {} }`,
 	"src/models/index.ts": `import { Account } from "./account";\nexport { Account, Account as Acct };`,
 	"src/accounts.ts": `
@@ -258,26 +311,74 @@ describe("JS/TS resolution", () => {
 		expect(project.graph.callees(listUsers).map((e) => e.symbol?.name)).toEqual(["UserStatus", "toUserDto"]);
 	});
 
-	test("call chains rooted in packages or globals are external", () => {
-		const validate = project.graph.lookup("validate").symbol;
-		if (!validate) throw new Error("missing validate");
-		const callees = project.graph
-			.callees(validate, { includeExternal: true })
-			.map((e) => `${e.name}:${e.resolution}`)
-			.sort();
-		expect(callees).toEqual([
-			"Date:external",
-			"check:inferred",
-			"getTime:external",
-			"invalidateQueries:external",
-			"makeRule:exact",
-			"min:external",
-			"mystery:unresolved",
-			"parse:external",
-			"string:external",
-			"useQueryClient:external",
-			"z:external",
-		]);
+	/** `name:resolution[ target]` of each call in a function of src/chains.ts, bindings excluded. */
+	const outcome = (fn: string, ...names: string[]) => {
+		const symbol = project.graph.lookup(fn).symbol;
+		if (!symbol) throw new Error(`no symbol ${fn}`);
+		return project.graph
+			.callees(symbol, { includeExternal: true })
+			.filter((e) => names.includes(e.name))
+			.map((e) => `${e.resolution}${e.symbol ? ` ${e.symbol.qualifiedName}` : ""}`);
+	};
+
+	test.each([
+		["packageChain", "brand"],
+		["globalChain", "getTime"],
+		["dottedGlobal", "padStart"],
+		["packageValue", "invalidateQueries"],
+		["modulePackageValue", "invalidateQueries"],
+		["globalValue", "arrayBuffer"],
+		["barrelChain", "min"],
+		["barrelValue", "min"],
+		["barrelNamespaceChain", "min"],
+		["siblingBlock", "toFixed"],
+		["typeOnlyParam", "toFixed"],
+	])("a package or global root is external: %s", (fn, name) => {
+		expect(outcome(fn, name)).toEqual(["external"]);
+	});
+
+	test.each([
+		["diChain", "saveUser", "inferred UserService.saveUser"],
+		["diValue", "saveUser", "inferred UserService.saveUser"],
+		["DiField.run", "saveUser", "inferred UserService.saveUser"],
+		["hookChain", "logout", "inferred AuthService.logout"],
+		["hookValue", "logout", "inferred AuthService.logout"],
+		["ambiguousChain", "install", "ambiguous"],
+		["localFactory", "checkRule", "inferred Rule.checkRule"],
+		["castChain", "applySettings", "inferred Config.applySettings"],
+		["typedParam", "runStep", "inferred Workflow.runStep"],
+		["typedParam", "getStage", "exact Workflow.getStage"],
+	])("a package call that may return a project object keeps its edge: %s.%s", (fn, name, expected) => {
+		expect(outcome(fn, name)).toEqual([expected]);
+	});
+
+	test.each([
+		"unknownRoot",
+		"castUnknown",
+		"satisfiesUnknown",
+		"requireLocal",
+		"requireValue",
+		"commonJsExports",
+		"shadowedChain",
+		"shadowedPlain",
+		"shadowedDotted",
+		"shadowedCallChain",
+		"shadowedImport",
+		"shadowedImportPlain",
+		"shadowedNamespace",
+		"shadowedFactory",
+		"shadowedDestructured",
+		"shadowedLoop",
+		"shadowedCatch",
+		"shadowedHoisted",
+		"shadowedClosure",
+		"shadowedTopLevel",
+	])("a cast, require, local or unknown root is not called external: %s", (fn) => {
+		expect(new Set(outcome(fn, "vanish"))).toEqual(new Set(["unresolved"]));
+	});
+
+	test("a bare call to a parameter named like a global is not the global", () => {
+		expect(outcome("shadowedCall", "fetch")).toEqual(["unresolved"]);
 	});
 
 	test("JSX renders are references", () => {
