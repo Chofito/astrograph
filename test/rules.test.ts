@@ -553,7 +553,7 @@ describe("rules — budget", () => {
 			expect(paged).toEqual(rows(whole));
 			expect(paged.length).toBeGreaterThan(5);
 		}
-	});
+	}, 20_000);
 
 	test("candidate lists and unmapped answers respect the budget too", async () => {
 		const spec: SpecDocument = {

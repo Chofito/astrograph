@@ -558,8 +558,9 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 	let baselineSourceRev: string | undefined;
 
 	try {
+		// An index above the project names files from its own root, so the same path would be another file.
 		const proposedRoot = findProjectRoot(proposedDir);
-		if (proposedRoot) {
+		if (proposedRoot && proposedRoot === realpathSync(proposedDir)) {
 			proposedProject = Project.open(proposedRoot);
 			await proposedProject.sync();
 		}
