@@ -10,6 +10,9 @@ export interface Document {
 	lines: string[];
 }
 
+/** Documents cannot be searched, or not in the way that was asked. The message is for the user. */
+export class DocumentsError extends Error {}
+
 /** The lines that blocks and citations count: LF, CRLF or CR endings, without a byte order mark. */
 export function toLines(text: string): string[] {
 	return text.replace(/^\uFEFF/, "").split(/\r\n|\n|\r/);
@@ -22,6 +25,13 @@ export function isBlank(line: string): boolean {
 /** The text after its indentation. `trimStart` also drops characters that Markdown keeps as text. */
 export function dropIndent(line: string): string {
 	return line.replace(/^[ \t]+/, "");
+}
+
+/** At most `max` characters, with `…` if it was longer. Never half an emoji. */
+export function shorten(text: string, max: number): string {
+	if (text.length <= max) return text;
+	const cut = text.slice(0, Math.max(0, max - 1));
+	return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
 }
 
 /** Drops trailing `chars`. A regex anchored only at the end is quadratic on long runs. */

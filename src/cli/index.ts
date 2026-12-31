@@ -1,7 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import pkg from "../../package.json";
-import { INDEX_DIR, NotIndexedError, Project, type SyncResult } from "../core";
+import { findCheckoutRoot, INDEX_DIR, NotIndexedError, Project, type SyncResult } from "../core";
+import { DocumentsError } from "../docs/document";
 import { serveMcp } from "../mcp";
 import { ReviewBaselineError, RulesQueryError } from "../spec";
 import { type Args, TOOLS, type Tool } from "../tools";
@@ -73,6 +74,7 @@ export async function main(argv: string[]): Promise<number> {
 		if (
 			error instanceof CliError ||
 			error instanceof NotIndexedError ||
+			error instanceof DocumentsError ||
 			error instanceof RulesQueryError ||
 			error instanceof ReviewBaselineError
 		) {
@@ -132,7 +134,12 @@ async function runTool(tool: Tool, argv: string[]): Promise<number> {
 		return 0;
 	}
 	const { args, path } = parseToolArgs(tool, argv);
-	const project = Project.find(path ?? process.cwd());
+	const start = path ?? process.cwd();
+	if (tool.indexless) {
+		print(tool.run({ root: findCheckoutRoot(start) }, args));
+		return 0;
+	}
+	const project = Project.find(start);
 	try {
 		await project.sync();
 		print(tool.run(project.graph, args));
@@ -228,7 +235,8 @@ function toolHelp(tool: Tool): string {
 		const value = param.type === "boolean" ? "" : param.enum ? ` <${param.enum.join("|")}>` : ` <${param.type}>`;
 		lines.push(`  --${kebab(key)}${value}`.padEnd(36) + param.description);
 	}
-	lines.push(`${"  --path <dir>".padEnd(36)}Project directory (default: nearest index within this checkout).`);
+	const fallback = tool.indexless ? "this checkout" : "nearest index within this checkout";
+	lines.push(`${"  --path <dir>".padEnd(36)}Project directory (default: ${fallback}).`);
 	return lines.join("\n");
 }
 

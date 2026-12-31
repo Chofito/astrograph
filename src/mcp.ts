@@ -2,13 +2,14 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, type CallToolResult, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import pkg from "../package.json";
-import { findProjectRoot, NotIndexedError, Project } from "./core";
+import { findCheckoutRoot, findProjectRoot, NotIndexedError, Project } from "./core";
 import { formatFooter } from "./format";
 import { type Args, TOOLS, type Tool } from "./tools";
 
 export const INSTRUCTIONS = [
 	"Astrograph is a local code graph of this workspace (TypeScript, JavaScript, PHP). Use it for structure, call-flow, dependency and impact questions before grepping.",
 	'Prefer astrograph_context for "how does X work". Before reading a file, call astrograph_outline on it (signatures and line ranges only), then read just the lines you need or use astrograph_node with includeCode. Use astrograph_search to find symbols, astrograph_callers / astrograph_callees for call flow, astrograph_trace for "how does X reach Y", astrograph_impact before editing and astrograph_affected for changed files.',
+	"Use astrograph_docs for why something was decided or how it is meant to work: it searches the project's own Markdown and needs no index.",
 	"Every tool fits its answer to maxTokens (sensible defaults) and states what it cut and how to get it (offset=, a narrower target, or a larger maxTokens). The footer shows each answer's approximate token cost.",
 	"Code blocks are read from disk at call time and carry source line numbers: treat them as already read, and use the numbers to edit or to read neighbouring lines. The index re-syncs changed files before every call.",
 	"References tagged [inferred] were matched by a unique method name without knowing the receiver type; double-check them when it matters.",
@@ -51,7 +52,12 @@ export async function serveMcp(cwd: string): Promise<void> {
 		const raw = (request.params.arguments ?? {}) as Record<string, unknown>;
 		try {
 			const args = parseArgs(tool, raw);
-			const project = projectFor(typeof raw.projectPath === "string" ? raw.projectPath : undefined);
+			const path = typeof raw.projectPath === "string" ? raw.projectPath : undefined;
+			if (tool.indexless) {
+				const body = tool.run({ root: findCheckoutRoot(path ?? cwd) }, args);
+				return { content: [{ type: "text", text: body + formatFooter(body) }] };
+			}
+			const project = projectFor(path);
 			await project.ensureFresh(tool.alwaysSync ? 0 : undefined);
 			const body = tool.run(project.graph, args);
 			const text = body + formatFooter(body, project.graph.status());

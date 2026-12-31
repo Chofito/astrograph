@@ -7,13 +7,17 @@ import { openDatabase } from "./db";
 import { Graph } from "./graph";
 import { type SyncOptions, type SyncResult, syncIndex } from "./indexer";
 
+function homeFolder(): string {
+	const home = homedir();
+	return existsSync(home) ? realpathSync(home) : resolve(home);
+}
+
 /** Search the physical checkout only. Never inherit a home or filesystem-root index. */
 export function findProjectRoot(start: string): string | undefined {
 	if (!existsSync(start)) return undefined;
 	const physical = realpathSync(start);
 	const initial = statSync(physical).isDirectory() ? physical : dirname(physical);
-	const home = homedir();
-	const boundary = existsSync(home) ? realpathSync(home) : resolve(home);
+	const boundary = homeFolder();
 	let dir = initial;
 	while (true) {
 		const parent = dirname(dir);
@@ -24,6 +28,24 @@ export function findProjectRoot(start: string): string | undefined {
 		if (dir === boundary || parent === dir || lstatSync(join(dir, ".git"), { throwIfNoEntry: false })) return undefined;
 		dir = parent;
 	}
+}
+
+/**
+ * The root for tools that need no index: the indexed project, or else the checkout that `start` is in.
+ * A repository in the home folder is not the project of the folders below it.
+ */
+export function findCheckoutRoot(start: string): string {
+	const indexed = findProjectRoot(start);
+	if (indexed) return indexed;
+	const stat = statSync(start, { throwIfNoEntry: false });
+	if (!stat) throw new NotIndexedError(start, `${start} does not exist`);
+	const initial = stat.isDirectory() ? realpathSync(start) : dirname(realpathSync(start));
+	const boundary = homeFolder();
+	for (let dir = initial; dir === initial || dir !== boundary; dir = dirname(dir)) {
+		if (existsSync(join(dir, ".git"))) return dir;
+		if (dir === dirname(dir)) break;
+	}
+	return initial;
 }
 
 /**

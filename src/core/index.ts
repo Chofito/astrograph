@@ -26,4 +26,4 @@ export type {
 export { Graph, splitPathQualifiedSymbol } from "./graph";
 export type { SyncResult } from "./indexer";
 export type { Resolution } from "./link";
-export { findProjectRoot, NotIndexedError, Project } from "./project";
+export { findCheckoutRoot, findProjectRoot, NotIndexedError, Project } from "./project";

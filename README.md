@@ -52,6 +52,7 @@ astrograph rules src/rooms.ts:Rooms.create --spec rooms.yaml --bindings bindings
 astrograph node OrderRepository --include-code
 astrograph explore cart coupon discount           # source blocks grouped by file
 astrograph files src/checkout
+astrograph docs "refund limit" "money back period" # why it is like this: search the project's Markdown
 astrograph status                                 # counts, resolution quality, parse errors
 ```
 
@@ -60,7 +61,11 @@ use the nearest local index within the checkout. They stop at a Git root and nev
 index from your home directory or filesystem root. Use `--path` or MCP `projectPath` to select
 a specific project.
 
-Query commands re-sync changed files first. A symbol can be given as a name (`addItem`), a
+`docs` searches the Markdown and MDX that Git tracks, in their current content, and needs no index.
+Give it 2–4 short queries in quotes: it finds words, not meanings, so synonyms and identifiers help.
+Each result has the file, lines and headings, the lines that match and a citation of the whole block.
+
+The other query commands re-sync changed files first. A symbol can be given as a name (`addItem`), a
 qualified name (`CartService.addItem`, `App\Cart::add`), `path:name` (`src/cart.ts:addItem`), or an
 id from previous output (`#123`). Run `astrograph <command> --help` for each command's options.
 
@@ -87,9 +92,9 @@ id from previous output (`#123`). Run `astrograph <command> --help` for each com
 
 Tools: `astrograph_context`, `astrograph_outline`, `astrograph_search`, `astrograph_node`,
 `astrograph_callers`, `astrograph_callees`, `astrograph_impact`, `astrograph_affected`,
-`astrograph_rules`, `astrograph_trace`, `astrograph_explore`, `astrograph_files`, `astrograph_status`. They are the same operations as the
-CLI commands. The server re-syncs changed files before answering, so there is no daemon or watcher
-to run.
+`astrograph_rules`, `astrograph_docs`, `astrograph_trace`, `astrograph_explore`, `astrograph_files`,
+`astrograph_status`. They are the same operations as the CLI commands. The server re-syncs changed
+files before answering, so there is no daemon or watcher to run.
 
 ### Token budgets
 
@@ -105,6 +110,8 @@ For a small first response, call `astrograph_context` with `includeCode: false` 
   bodies), so an agent reads only the lines it needs.
 - **Handles.** `rules` ends with `resume=ag1~…` instead of an offset. The handle alone continues,
   reopens or expands the answer, also in a new session ([details](#specs-experimental)).
+- **`docs`** continues with `after=5-f95c2fb3` instead of an offset. If the results already shown are no
+  longer the first ones, because a document changed, it says so and starts again.
 - **Line-numbered source** (`72│ async updateItemV2(…`), so edits and follow-up reads can target lines.
 - **Cost in the footer:** each MCP answer ends with `— ≈1.2k tokens · 2583 files indexed, synced 3s ago`.
 

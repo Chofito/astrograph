@@ -11,9 +11,12 @@ src/
   tools.ts            the tool catalog shared by CLI and MCP
   format.ts           plain-text rendering of query results, fitted to token budgets
   spec/               experimental rule specs, Markdown view, bindings, evidence & change review: strict YAML subset, JSON Schema, semantic checks, symbol bindings, observation checks, baseline-vs-proposed review
-  docs/               Markdown and MDX as citable blocks, read on demand; not used by a command yet
+  docs/               Markdown and MDX as citable blocks, read on demand by `docs`
     worktree.ts       which documents exist and what they contain now (tracked files only)
     markdown.ts       lines → blocks with kind, line range and heading trail
+    words.ts          text → searchable terms: stems, parts of identifiers
+    search.ts         queries → ranked blocks
+    excerpt.ts        the lines of a block that fit
     citation.ts       the saved citation: digest of a span, write, read
   core/
     project.ts        find/open a project, sync on demand
@@ -63,8 +66,10 @@ revision it describes, the MCP server syncs before every `rules` call.
 
 ## Documents
 
-`src/docs/` turns tracked Markdown and MDX into blocks that can be cited. No command or tool uses it
-yet, it is not part of indexing, and it writes nothing: each query reads the files again.
+`src/docs/` turns tracked Markdown and MDX into blocks that can be searched and cited. It is not part
+of indexing and it writes nothing: each `docs` query reads the files again. The tool is `indexless` in the
+catalog, so the CLI and the MCP server give it a root instead of an open, synced index. Without
+`.astrograph/` that root is the Git checkout.
 
 - **Source** (`openWorkingTree`). `git ls-files --stage` gives the only paths that can be read. Default
   excludes, `config.exclude` and `maxFileSize` apply as for code, and a linked `.astrograph/` is refused.
@@ -79,6 +84,17 @@ yet, it is not part of indexing, and it writes nothing: each query reads the fil
   the first blank line outside brackets, and text between tags is ordinary Markdown.
 - **Citation** (`cite`, `formatCitation`, `parseCitation`). Works on any span of lines below a
   given heading trail. [DECISIONS.md](DECISIONS.md) has the format, its reasons and what a match does not prove.
+
+- **Search** (`searchDocuments`). The text of a block is its headings, the `title:` of the page and its
+  lines. Terms are words without accents, stemmed (Porter, English) and without common English words,
+  plus the parts of `camelCase` and `snake_case`. Each query makes its own BM25 ranking over all the blocks
+  read, and reciprocal rank fusion joins them. Path and line decide between equal scores. Rules,
+  imports and exports are not results, nor is a heading with text below it, which is found through
+  that text.
+- **Answer** (`formatDocuments`). Results share the budget: what a short block leaves goes to the next
+  ones. `excerpt` keeps the beginning of a long block, then the pieces with the rarest query words. `after`
+  is the number of results shown and a digest of them. If they are not the first ones any more, the list
+  starts again and says so.
 
 The source returns a `Document` (kind and id, revision, lines). The format reads only its lines, so
 another source or format replaces one side.
@@ -127,8 +143,8 @@ It checks the checkout itself, refuses an index that is or contains a symlink (e
 every cache lookup so creating a nested checkout changes the next request even during the sync
 cooldown.
 
-The MCP server runs steps 1–4 before each tool call (at most every 2 s, except for `rules`); a sync with no changes
-is a stat walk. There is no daemon, no watcher, no lock file: SQLite (WAL, busy timeout)
+The MCP server runs steps 1–4 before each call of a tool that uses the index (at most every 2 s, except
+for `rules`); a sync with no changes is a stat walk. There is no daemon, no watcher, no lock file: SQLite (WAL, busy timeout)
 serializes the transactions of concurrent syncs, and each one looks up the stored file again by path
 after taking the write lock.
 

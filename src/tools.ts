@@ -1,9 +1,12 @@
 import type { Graph, Lookup, SymbolInfo } from "./core";
+import { searchDocuments } from "./docs/search";
+import { openWorkingTree } from "./docs/worktree";
 import {
 	formatAffected,
 	formatCallees,
 	formatCallers,
 	formatContext,
+	formatDocuments,
 	formatExplore,
 	formatFiles,
 	formatImpact,
@@ -29,7 +32,7 @@ export interface Param {
 
 export type Args = Record<string, string | number | boolean | string[] | undefined>;
 
-export interface Tool {
+interface ToolInfo {
 	/** CLI command name; the MCP tool is `astrograph_<name>`. */
 	name: string;
 	title: string;
@@ -37,8 +40,14 @@ export interface Tool {
 	params: Record<string, Param>;
 	/** Sync before every call, not at most every 2 s: the answer names the exact revision it describes. */
 	alwaysSync?: boolean;
-	run(graph: Graph, args: Args): string;
 }
+
+/** Answers from the index, which is synced first, or only from the files of the project. */
+export type Tool = ToolInfo &
+	(
+		| { indexless?: undefined; run(graph: Graph, args: Args): string }
+		| { indexless: true; run(project: { root: string }, args: Args): string }
+	);
 
 const KINDS = [
 	"class",
@@ -329,6 +338,29 @@ export const TOOLS: Tool[] = [
 				offset: a.offset as number | undefined,
 				maxTokens: num(a.maxTokens, 1500),
 			}),
+	},
+	{
+		name: "docs",
+		title: "Astrograph Docs",
+		description:
+			"Search the project's tracked Markdown and MDX (decisions, guides) by words: ranked excerpts, each with a citation. Send 2–4 short queries of keywords and likely identifiers, in English unless the documents are not.",
+		indexless: true,
+		params: {
+			queries: {
+				type: "string[]",
+				description: "1–5 short queries. A block that several of them find ranks higher.",
+				required: true,
+				positional: "rest",
+			},
+			in: { type: "string", description: "Only this file or folder, relative to the project root." },
+			limit: { type: "number", description: "Maximum results. Default 5." },
+			after: { type: "string", description: "Continue a cut list: copy it from the end of the last answer." },
+			maxTokens: budget(1000),
+		},
+		run: ({ root }, a) => {
+			const search = searchDocuments(openWorkingTree(root), a.queries as string[], str(a.in));
+			return formatDocuments(search, { limit: page(a, 5).limit, after: str(a.after) }, num(a.maxTokens, 1000));
+		},
 	},
 	{
 		name: "trace",

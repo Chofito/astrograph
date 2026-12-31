@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New `docs` command and `astrograph_docs` tool: search the project's tracked Markdown and MDX with up to
+  five short queries, for example to learn why something was decided. Each result has its file, lines
+  and headings, the lines that match and a citation of the whole passage. It works without an index
+  and writes nothing. Documents that were not read are counted with the reason
+  ([#48](https://github.com/Chofito/astrograph/issues/48)).
 - `spec review --base` indexes the baseline with the `exclude` and `maxFileSize` of the project's
   `.astrograph/config.json`, not with the defaults or a `config.json` committed in the baseline.
   Before, code that the project excludes was reported as removed
