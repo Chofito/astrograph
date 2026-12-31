@@ -38,6 +38,14 @@ changes, or `tree:<sha256>` outside git — ensuring uncommitted edits invalidat
 reusing `Graph.affected`, `resolveBindings` and `evaluateEvidence` to emit a token-budgeted report
 grouped by rule and operation without changing the checked-out branch.
 
+`rules` is a catalog tool over the same files (`spec/rules.ts`). It ranks (rule, operation) pairs by
+their worst case outcome and prints summaries. Cases, logs and code are separate views, split into
+rows so any of them can be paged to the end. A page never exceeds its budget: if one row does not
+fit it is shortened, and if the shortest form does not fit either the query fails with the budget it needs. Its continuation handle (`spec/handle.ts`) is stateless:
+paths, target, view and offset, plus digests of the spec, source revision (with the index config),
+bindings and evidence, and a checksum. A mismatch refuses the handle. Because the answer names the
+revision it describes, the MCP server syncs before every `rules` call.
+
 ## Pipeline
 
 1. **Scan.** `git ls-files --cached --others --exclude-standard` (a manual walk with the root
@@ -73,7 +81,7 @@ grouped by rule and operation without changing the checked-out branch.
 4. **Link.** If anything changed, every reference is re-resolved (see Resolution). It is a linear
    pass over in-memory maps of symbols and imports, paged through the refs table.
 
-The MCP server runs steps 1–4 before each tool call (at most every 2 s); a sync with no changes
+The MCP server runs steps 1–4 before each tool call (at most every 2 s, except for `rules`); a sync with no changes
 is a stat walk. There is no daemon, no watcher, no lock file: SQLite (WAL, busy timeout)
 serializes concurrent writers.
 

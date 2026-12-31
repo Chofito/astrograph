@@ -50,7 +50,7 @@ export async function serveMcp(cwd: string): Promise<void> {
 		try {
 			const args = parseArgs(tool, raw);
 			const project = projectFor(typeof raw.projectPath === "string" ? raw.projectPath : undefined);
-			await project.ensureFresh();
+			await project.ensureFresh(tool.alwaysSync ? 0 : undefined);
 			const body = tool.run(project.graph, args);
 			const text = body + formatFooter(body, project.graph.status());
 			return { content: [{ type: "text", text }] };
