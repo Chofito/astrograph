@@ -15,10 +15,17 @@
  * `astrograph install` sets up: the MCP server, run from this checkout so the
  * eval measures this branch, and the skill, loaded as a plugin (--plugin-dir)
  * so nothing is written into the repository.
+ *
+ * Two token counts, two owners. `tokens` is what the host spent: its system prompt, tool
+ * schemas, the skill, every tool's results, and the history it sends again each turn or
+ * compacts. `astrograph out` is the part Astrograph controls: the text of its answers added
+ * up over the task (characters / 4), each counted once. A per-answer `maxTokens` does not
+ * bound that sum, which is why it is measured.
  */
 import { cpSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { cleanCache, loadRepos, materialize, revision, type Task } from "./repos";
+import { summarizeTranscript } from "./transcript";
 
 type Arm = "with" | "without";
 
@@ -31,6 +38,9 @@ interface Run {
 	ok: boolean;
 	calls: number;
 	astrographCalls: number;
+	astrographTokens: number;
+	astrographMaxTokens: number;
+	astrographUnanswered: number;
 	tokens: number;
 	outputTokens: number;
 	costUsd: number;
@@ -137,31 +147,13 @@ async function runTask(
 	await proc.exited;
 	await Bun.write(join(outDir, `${task.id}.${arm}.jsonl`), transcript);
 
-	let calls = 0;
-	let astrographCalls = 0;
-	let result: Record<string, unknown> | undefined;
-	let mcpConnected = arm === "without";
-	for (const line of transcript.split("\n")) {
-		if (!line.trim()) continue;
-		const event = JSON.parse(line);
-		if (event.type === "system" && event.subtype === "init") {
-			mcpConnected ||= event.mcp_servers?.some(
-				(s: { name: string; status: string }) => s.name === "astrograph" && s.status === "connected",
-			);
-		} else if (event.type === "assistant") {
-			for (const block of event.message?.content ?? []) {
-				if (block.type !== "tool_use") continue;
-				calls++;
-				if (String(block.name).startsWith("mcp__astrograph")) astrographCalls++;
-			}
-		} else if (event.type === "result") result = event;
-	}
-
+	const { result, mcpConnected, ...used } = summarizeTranscript(transcript);
 	const usage = (result?.usage ?? {}) as Record<string, number>;
 	const answer = typeof result?.result === "string" ? result.result : "";
-	const ok = proc.exitCode === 0 && result?.is_error === false && mcpConnected;
+	const connected = arm === "without" || mcpConnected;
+	const ok = proc.exitCode === 0 && result?.is_error === false && connected;
 	if (!ok) {
-		const why = mcpConnected ? stderr.trim() : "astrograph MCP did not connect";
+		const why = connected ? stderr.trim() : "astrograph MCP did not connect";
 		console.error(`  ${task.id} ${arm}: failed (${why || `exit ${proc.exitCode}`})`);
 	}
 	return {
@@ -171,8 +163,7 @@ async function runTask(
 		task: task.id,
 		arm,
 		ok,
-		calls,
-		astrographCalls,
+		...used,
 		tokens:
 			(usage.input_tokens ?? 0) +
 			(usage.cache_creation_input_tokens ?? 0) +
@@ -208,7 +199,7 @@ for (const repo of await loadRepos()) {
 			runs.push(run);
 			await Bun.write(join(outDir, "runs.json"), `${JSON.stringify(runs, null, "\t")}\n`);
 			console.error(
-				`  ${task.id} ${arm.padEnd(7)} ${run.calls} calls (${run.astrographCalls} astrograph), ${run.tokens} tokens, $${run.costUsd.toFixed(3)}, score ${run.score.toFixed(2)}`,
+				`  ${task.id} ${arm.padEnd(7)} ${run.calls} calls (${run.astrographCalls} astrograph, ≈${run.astrographTokens} tokens out, largest ≈${run.astrographMaxTokens}${run.astrographUnanswered ? `, ${run.astrographUnanswered} unanswered` : ""}), ${run.tokens} tokens, $${run.costUsd.toFixed(3)}, score ${run.score.toFixed(2)}`,
 			);
 		}
 	}
@@ -216,9 +207,14 @@ for (const repo of await loadRepos()) {
 
 // One row per task: without → with, so the difference reads left to right.
 const pad = (s: string | number, n: number) => String(s).padStart(n);
-console.log(`\n${"task".padEnd(28)} ${pad("calls", 11)} ${pad("tokens", 19)} ${pad("cost $", 13)} ${pad("score", 11)}`);
+console.log(
+	`\n${"task".padEnd(28)} ${pad("calls", 11)} ${pad("tokens", 19)} ${pad("astrograph out", 15)} ${pad("cost $", 13)} ${pad("score", 11)}`,
+);
 const tasksRun = [...new Set(runs.map((r) => r.task))];
-const sum = { without: { calls: 0, tokens: 0, cost: 0, score: 0 }, with: { calls: 0, tokens: 0, cost: 0, score: 0 } };
+const sum = {
+	without: { calls: 0, tokens: 0, out: 0, cost: 0, score: 0 },
+	with: { calls: 0, tokens: 0, out: 0, cost: 0, score: 0 },
+};
 for (const id of tasksRun) {
 	const cell = (arm: Arm) => runs.find((r) => r.task === id && r.arm === arm);
 	const a = cell("without");
@@ -230,6 +226,7 @@ for (const id of tasksRun) {
 		if (!r) continue;
 		sum[arm].calls += r.calls;
 		sum[arm].tokens += r.tokens;
+		sum[arm].out += r.astrographTokens;
 		sum[arm].cost += r.costUsd;
 		sum[arm].score += r.score;
 	}
@@ -241,7 +238,7 @@ for (const id of tasksRun) {
 		)} ${pad(
 			pair((r) => String(r.tokens)),
 			19,
-		)} ${pad(
+		)} ${pad(b ? `≈${b.astrographTokens}` : "-", 15)} ${pad(
 			pair((r) => r.costUsd.toFixed(2)),
 			13,
 		)} ${pad(
@@ -254,7 +251,10 @@ const n = tasksRun.length;
 if (n > 0) {
 	const total = (arm: Arm) => sum[arm];
 	console.log(
-		`${"total".padEnd(28)} ${pad(`${total("without").calls} → ${total("with").calls}`, 11)} ${pad(`${total("without").tokens} → ${total("with").tokens}`, 19)} ${pad(`${total("without").cost.toFixed(2)} → ${total("with").cost.toFixed(2)}`, 13)} ${pad(`${(total("without").score / n).toFixed(2)} → ${(total("with").score / n).toFixed(2)}`, 11)}`,
+		`${"total".padEnd(28)} ${pad(`${total("without").calls} → ${total("with").calls}`, 11)} ${pad(`${total("without").tokens} → ${total("with").tokens}`, 19)} ${pad(`≈${total("with").out}`, 15)} ${pad(`${total("without").cost.toFixed(2)} → ${total("with").cost.toFixed(2)}`, 13)} ${pad(`${(total("without").score / n).toFixed(2)} → ${(total("with").score / n).toFixed(2)}`, 11)}`,
 	);
 }
-console.log(`\nresults: ${outDir}`);
+console.log(
+	"\ntokens: everything the host sent and received, history included. astrograph out: Astrograph's answers only, counted once.",
+);
+console.log(`results: ${outDir}`);

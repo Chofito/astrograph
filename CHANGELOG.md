@@ -19,6 +19,13 @@
   evidence, and passing cases, lists affected unchanged callers and candidate tests with
   `[inferred]` labels, surfaces removed baseline symbols and relevant docs/decisions, and avoids
   drift warnings for private helper renames or untouched Markdown files.
+- Experimental `rules <target>` command and `astrograph_rules` MCP tool: from a rule ID, operation ID
+  or mapped symbol, a budgeted summary of expected behavior, rationale, static binding and current
+  observations, with contradictions and unverified operations first. Cases, logs and code are separate
+  views. Omitted entries are counted by outcome, and one `resume` handle continues, reopens or expands
+  the answer in a new session. It is refused when the spec, source, bindings or evidence changed.
+- Eval: `bun run eval` reports the estimated tokens of all Astrograph answers in a task, apart from
+  the total the host spends.
 - Experimental evidence checks: `astrograph spec check <spec-file> [--evidence <file>] [--path <dir>]`
   compares approved spec examples against bounded observations supplied by an external test harness,
   keyed by `(rule, operation, case, specRevision, sourceRevision)`. Reports per-case and
