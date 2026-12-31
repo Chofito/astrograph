@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.2.3 — 2026-12-31
+
+**Security:** in 0.2.2, `astrograph init` followed symbolic links inside a repository's
+`.astrograph/`, so an untrusted repository could make it overwrite a file outside the project.
+Upgrade before indexing repositories you do not trust.
+
+After upgrading, run `astrograph init` in each checkout or worktree that relied on an index in a
+parent directory.
+
 - CLI and MCP project discovery now stops at Git checkout and worktree boundaries. Queries
   no longer inherit a home or filesystem-root index. Initialize each checkout separately
   ([#73](https://github.com/Chofito/astrograph/issues/73)).
