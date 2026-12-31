@@ -55,9 +55,10 @@ earlier output; use `#id` when a result lists several symbols with the same name
 - "Nothing references X" means nothing in **indexed** code does. Dynamic calls (`obj[name]()`,
   `$this->$method()`, string-based DI, framework magic) are invisible to the graph.
 - `callers` lists apart the calls that may target X or another symbol with its name (unknown
-  receiver), and `impact` and `node` count them. They are not in the reference count or the impact
-  list: check them before changing X. For a class, ask about each method too. `affected`, `context`, `trace` and `callees` do not report
-  them, so "none" from those can miss such a call.
+  receiver), and `impact`, `node` and `affected` count them. They are not in any result list or
+  total: check them before changing X, and before skipping tests. `impact` on a class counts calls to
+  its members too. An empty `callees` or `trace` says when the starting symbol has some; `context`
+  never does.
 - No `.astrograph/` directory: offer to run `astrograph init` in the project root.
 
 ## When grep is the right tool

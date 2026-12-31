@@ -233,14 +233,11 @@ export const TOOLS: Tool[] = [
 			maxTokens: budget(2000),
 		},
 		run: (graph, a) =>
-			withSymbol(graph, String(a.symbol), (lookup) =>
-				formatCallees(
-					lookup,
-					graph.callees(lookup.symbol, { limit: 5000, includeExternal: a.includeExternal === true }),
-					page(a, 50),
-					num(a.maxTokens, 2000),
-				),
-			),
+			withSymbol(graph, String(a.symbol), (lookup) => {
+				const edges = graph.callees(lookup.symbol, { limit: 5000, includeExternal: a.includeExternal === true });
+				const ambiguous = edges.length === 0 ? graph.ambiguousCallees(lookup.symbol) : undefined;
+				return formatCallees(lookup, edges, ambiguous, page(a, 50), num(a.maxTokens, 2000));
+			}),
 	},
 	{
 		name: "impact",
@@ -258,6 +255,7 @@ export const TOOLS: Tool[] = [
 					lookup,
 					graph.impact(lookup.symbol, num(a.depth, 2)),
 					graph.possibleCallers(lookup.symbol),
+					graph.possibleMemberCallers(lookup.symbol),
 					page(a, 100),
 					num(a.maxTokens, 2500),
 				),
@@ -285,7 +283,9 @@ export const TOOLS: Tool[] = [
 				: a.files !== undefined
 					? String(a.files).split(/\s+/).filter(Boolean)
 					: [];
-			return formatAffected(graph.affected(files, { depth: num(a.depth, 3) }), page(a, 100), num(a.maxTokens, 2500));
+			const result = graph.affected(files, { depth: num(a.depth, 3) });
+			const possible = graph.possibleCallersOfFiles(result.files);
+			return formatAffected(result, possible, page(a, 100), num(a.maxTokens, 2500));
 		},
 	},
 	{
@@ -340,9 +340,11 @@ export const TOOLS: Tool[] = [
 		run: (graph, a) => {
 			const maxDepth = num(a.maxDepth, 6);
 			return withSymbol(graph, String(a.from), (from) =>
-				withSymbol(graph, String(a.to), (to) =>
-					formatTrace(from.symbol, to.symbol, graph.trace(from.symbol, to.symbol, maxDepth), maxDepth),
-				),
+				withSymbol(graph, String(a.to), (to) => {
+					const steps = graph.trace(from.symbol, to.symbol, maxDepth);
+					const ambiguous = steps ? undefined : graph.ambiguousCallees(from.symbol);
+					return formatTrace(from.symbol, to.symbol, steps, ambiguous, maxDepth);
+				}),
 			);
 		},
 	},

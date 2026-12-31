@@ -40,6 +40,24 @@ export interface PossibleCallers {
 	edges: Edge[];
 }
 
+/** Ambiguous references left out of an answer about several symbols at once. */
+export interface PossibleCallerSummary {
+	total: number;
+	/** How many of them are calls. */
+	calls: number;
+	/** How many sit in a file with indexed tests. */
+	inTests: number;
+	/** One symbol per name that has some, most first, to list them with `possibleCallers`. */
+	targets: { id: number; name: string; count: number }[];
+}
+
+/** Ambiguous references made by a symbol: their targets are unknown. */
+export interface AmbiguousCallees {
+	total: number;
+	calls: number;
+	names: string[];
+}
+
 export interface Lookup {
 	symbol: SymbolInfo | undefined;
 	alternatives: SymbolInfo[];
@@ -551,6 +569,109 @@ export class Graph {
 			)
 			.all(...params, ...groups.map((g) => g.kind), limit, offset);
 		return { total, calls, edges: rows.map(toEdge) };
+	}
+
+	/**
+	 * `possibleCallers` of many symbols together: each reference counted once, and none made by
+	 * one of those symbols. Symbols are reduced to their distinct names first, so a name that
+	 * many of them share is read once, not once per symbol.
+	 */
+	possibleCallersOf(ids: number[]): PossibleCallerSummary {
+		const own = new Set(ids);
+		// Name, side of the receiver rule and language family → the symbols a reference there may reach.
+		const wanted = new Map<string, { id: number; kind: string }[]>();
+		const names = new Set<string>();
+		for (const chunk of chunks(ids, 500)) {
+			const rows = this.db
+				.query<{ id: number; name: string; kind: string; member: number; php: number }, number[]>(
+					`SELECT MIN(s.id) AS id, s.name, s.kind, s.parent_id IS NOT NULL AS member, f.lang = 'php' AS php
+					 FROM symbols s JOIN files f ON f.id = s.file_id
+					 WHERE s.id IN (${chunk.map(() => "?").join(",")})
+					 GROUP BY s.name, s.kind, member, php`,
+				)
+				.all(...chunk);
+			for (const row of rows) {
+				const key = `${row.member} ${row.php} ${row.name}`;
+				const group = wanted.get(key);
+				if (group) group.push(row);
+				else wanted.set(key, [row]);
+				names.add(row.name);
+			}
+		}
+
+		const targets = new Map<string, { id: number; name: string; count: number }>();
+		const fileIds: number[] = [];
+		let calls = 0;
+		for (const chunk of chunks([...names], 500)) {
+			const rows = this.db
+				.query<PossibleRow, string[]>(
+					`SELECT r.name, r.kind, r.from_id AS fromId, r.file_id AS fileId,
+					        r.receiver IS NOT NULL AS member, f.lang = 'php' AS php
+					 FROM refs r JOIN files f ON f.id = r.file_id
+					 WHERE r.resolution = 'ambiguous' AND r.name IN (${chunk.map(() => "?").join(",")})`,
+				)
+				.all(...chunk);
+			for (const row of rows) {
+				if (row.fromId !== null && own.has(row.fromId)) continue;
+				const key = `${row.member} ${row.php} ${row.name}`;
+				const symbol = wanted
+					.get(key)
+					?.find((s) => isNameCandidate(s.kind, row.member === 1, row.member === 1 ? null : row.kind));
+				if (!symbol) continue;
+				fileIds.push(row.fileId);
+				if (row.kind === "call") calls++;
+				// `callers` of one symbol lists one side and one family: the same key gets one hint.
+				const listedAs = key;
+				const target = targets.get(listedAs);
+				if (target) target.count++;
+				else targets.set(listedAs, { id: symbol.id, name: row.name, count: 1 });
+			}
+		}
+
+		const testFiles = this.filesWithTests([...new Set(fileIds)]);
+		return {
+			total: fileIds.length,
+			calls,
+			inTests: fileIds.filter((id) => testFiles.has(id)).length,
+			targets: [...targets.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name) || a.id - b.id),
+		};
+	}
+
+	/** Possible callers of what `affected` starts from: the changed files' symbols, tests aside. */
+	possibleCallersOfFiles(paths: string[]): PossibleCallerSummary {
+		const ids: number[] = [];
+		for (const chunk of chunks(paths, 500)) {
+			const rows = this.db
+				.query<{ id: number }, string[]>(
+					`SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id
+					 WHERE f.path IN (${chunk.map(() => "?").join(",")}) AND s.kind NOT IN ('suite', 'test', 'hook')`,
+				)
+				.all(...chunk);
+			for (const row of rows) ids.push(row.id);
+		}
+		return this.possibleCallersOf(ids);
+	}
+
+	/** `possibleCallers` of a class's members, which `impact` starts from too. */
+	possibleMemberCallers(symbol: SymbolInfo): PossibleCallerSummary {
+		return this.possibleCallersOf(this.memberIds(symbol.id));
+	}
+
+	/** Ambiguous references made by the symbol or its members, leaving types out as `callees` does. */
+	ambiguousCallees(symbol: SymbolInfo): AmbiguousCallees {
+		const ids = [symbol.id, ...this.memberIds(symbol.id)];
+		const rows = this.db
+			.query<{ name: string; kind: string; n: number }, number[]>(
+				`SELECT name, kind, COUNT(*) AS n FROM refs
+				 WHERE from_id IN (${ids.map(() => "?").join(",")}) AND resolution = 'ambiguous' AND kind != 'type'
+				 GROUP BY name, kind ORDER BY MIN(line), name`,
+			)
+			.all(...ids);
+		return {
+			total: rows.reduce((sum, r) => sum + r.n, 0),
+			calls: rows.reduce((sum, r) => sum + (r.kind === "call" ? r.n : 0), 0),
+			names: [...new Set(rows.map((r) => r.name))],
+		};
 	}
 
 	callees(symbol: SymbolInfo, opts: { limit?: number; includeExternal?: boolean } = {}): Edge[] {
@@ -1330,6 +1451,21 @@ export class Graph {
 			.map((r) => r.id);
 	}
 
+	private filesWithTests(fileIds: number[]): Set<number> {
+		const found = new Set<number>();
+		for (const chunk of chunks(fileIds, 500)) {
+			const marks = chunk.map(() => "?").join(",");
+			const rows = this.db
+				.query<{ fileId: number }, number[]>(
+					`SELECT file_id AS fileId FROM symbols WHERE file_id IN (${marks}) AND kind IN ('suite', 'test', 'hook')
+					 UNION SELECT file_id FROM test_fallbacks WHERE file_id IN (${marks})`,
+				)
+				.all(...chunk, ...chunk);
+			for (const row of rows) found.add(row.fileId);
+		}
+		return found;
+	}
+
 	private byIds(ids: number[]): SymbolInfo[] {
 		const out: SymbolInfo[] = [];
 		for (const chunk of chunks(ids, 500)) {
@@ -1363,6 +1499,15 @@ export class Graph {
 		}
 		return steps.reverse();
 	}
+}
+
+interface PossibleRow {
+	name: string;
+	kind: string;
+	fromId: number | null;
+	fileId: number;
+	member: number;
+	php: number;
 }
 
 interface FallbackRow {

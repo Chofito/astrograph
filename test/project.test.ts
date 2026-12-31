@@ -1326,3 +1326,163 @@ function count_all($x) { return $x->total(); }`,
 		expect(text).toEndWith("(not counted above):\n… all of them are before offset=10");
 	});
 });
+
+describe("ambiguous references left out of other queries", () => {
+	const shared = {
+		"src/cart.ts": `export class Cart {
+  save() {}
+}`,
+		"src/order.ts": `export class Order {
+  save() {}
+}`,
+		"test/use.test.js": `import { test } from "bun:test";
+test("saves", () => {
+  const x = make();
+  x.save();
+});`,
+	};
+	const unknown: Record<string, string> = {
+		...shared,
+		"src/use.js": `export function checkout(x) {
+  x.save();
+}`,
+		"src/own.ts": `export class Draft {
+  keep(x) { x.save(); }
+  save() {}
+}`,
+		"php/Shelf.php": `<?php
+class Shelf { public function save() {} }`,
+		"php/use.php": `<?php
+function store_all($x) { return $x->save(); }`,
+	};
+	/** The same project where every receiver is known. */
+	const known: Record<string, string> = {
+		...shared,
+		"src/use.ts": `import { Cart } from "./cart";
+export function checkout(x: Cart) {
+  x.save();
+}`,
+		"test/use.test.js": `import { test } from "bun:test";
+import { checkout } from "../src/use";
+test("saves", () => {
+  checkout(make());
+});`,
+	};
+	const dirs: string[] = [];
+	let repo: Project;
+	let control: Project;
+
+	const open = async (files: Record<string, string>) => {
+		const dir = mkdtempSync(join(tmpdir(), "astrograph-elsewhere-"));
+		dirs.push(dir);
+		for (const [path, content] of Object.entries(files)) {
+			mkdirSync(dirname(join(dir, path)), { recursive: true });
+			writeFileSync(join(dir, path), content);
+		}
+		const project = Project.open(dir, { create: true });
+		await project.sync();
+		return project;
+	};
+
+	beforeAll(async () => {
+		repo = await open(unknown);
+		control = await open(known);
+	});
+
+	afterAll(() => {
+		repo.close();
+		control.close();
+		for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+	});
+
+	const run = (project: Project, tool: string, args: Args) => {
+		const t = getTool(tool);
+		if (!t) throw new Error(`no tool ${tool}`);
+		return t.run(project.graph, args);
+	};
+	const query = (tool: string, args: Args) => run(repo, tool, args);
+	const id = (ref: string, project = repo) => `#${project.graph.lookup(ref).symbol?.id}`;
+
+	test("affected counts possible callers apart, and those in test files", () => {
+		const text = query("affected", { files: ["src/cart.ts"] });
+		expect(text).toContain("dependents: 0 exact, 0 inferred · candidate tests: 0 exact, 0 inferred");
+		// use.js, the test and Draft.keep; the PHP call cannot reach a TypeScript method.
+		expect(text).toContain("possible callers: 3 (1 in files with tests)");
+		expect(text).toContain(`astrograph_callers ${id("Cart.save")} (save: 3)`);
+		expect(text).toContain("No resolved static reference found");
+	});
+
+	test("affected counts a call once and leaves out calls from the changed symbols", () => {
+		const two = query("affected", { files: ["src/cart.ts", "src/order.ts"] });
+		expect(two).toContain("possible callers: 3 (1 in files with tests)");
+		// Draft.keep is itself changed; its call adds nothing to choose.
+		const own = query("affected", { files: ["src/cart.ts", "src/own.ts"] });
+		expect(own).toContain("possible callers: 2 (1 in files with tests)");
+	});
+
+	test("affected lists each language apart", () => {
+		const text = query("affected", { files: ["src/cart.ts", "php/Shelf.php"] });
+		expect(text).toContain("possible callers: 4 (1 in files with tests)");
+		expect(text).toContain(`astrograph_callers ${id("Cart.save")} (save: 3), ${id("Shelf::save")} (save: 1)`);
+	});
+
+	test("trace and callees say why they found nothing", () => {
+		const trace = query("trace", { from: "checkout", to: "Cart.save" });
+		expect(trace).toStartWith("No resolved reference path from checkout to Cart.save within 6 hops.\n");
+		expect(trace).toContain("1 call(s) in checkout have an unknown target");
+		expect(trace).toContain(`astrograph_callees ${id("checkout")} with includeExternal`);
+		const callees = query("callees", { symbol: "checkout" });
+		expect(callees).toStartWith("No resolved reference from checkout to an indexed symbol.\n");
+		expect(callees).toContain("1 call(s) in checkout have an unknown target");
+		expect(callees).toContain("(save)");
+		// With includeExternal they are already listed.
+		const all = query("callees", { symbol: "checkout", includeExternal: true });
+		expect(all).toContain("save  [ambiguous]");
+		expect(all).not.toContain("unknown target");
+		// A class speaks for its members.
+		expect(query("callees", { symbol: "Draft" })).toContain("1 call(s) in Draft have an unknown target");
+	});
+
+	test("impact on a class reports possible calls to its members", () => {
+		const text = query("impact", { symbol: "Cart" });
+		expect(text).toStartWith("No resolved reference path leads to Cart.\n");
+		expect(text).toContain("3 call(s) with an unknown receiver may target a member of Cart");
+		expect(text).toContain("they are not traversed");
+		expect(text).toContain(`astrograph_callers ${id("Cart.save")} (save: 3)`);
+		expect(text).not.toContain("test saves");
+		expect(query("impact", { symbol: "Draft" })).toContain("2 call(s) with an unknown receiver");
+	});
+
+	test("answers where every receiver is known do not change", () => {
+		const save = id("Cart.save", control);
+		expect(run(control, "affected", { files: ["src/order.ts"] })).toBe(
+			"Affected by 1 indexed file(s) (src/order.ts):\n" +
+				"  dependents: 0 exact, 0 inferred · candidate tests: 0 exact, 0 inferred · shared setup: 0 · unsupported/fallback: 0\n" +
+				"\nNo static references found for the indexed file(s). No static path does not imply tests can be skipped.",
+		);
+		expect(run(control, "affected", { files: ["src/cart.ts"] })).not.toContain("possible");
+		expect(run(control, "trace", { from: "Cart.save", to: "checkout" })).toBe(
+			"No reference path from Cart.save to checkout within 6 hops.",
+		);
+		expect(run(control, "callees", { symbol: "Cart.save" })).toBe("Cart.save references no indexed symbols.");
+		expect(run(control, "callees", { symbol: "checkout" })).toBe(
+			`1 symbol(s) referenced by function checkout (call line → target):\n  :3  method Cart.save  src/cart.ts:2  ${save}`,
+		);
+		expect(run(control, "trace", { from: "checkout", to: "Cart.save" })).toContain("(1 hop(s))");
+		expect(run(control, "impact", { symbol: "Order" })).toBe("Nothing in the index depends on Order.");
+		expect(run(control, "impact", { symbol: "Cart" })).not.toContain("unknown receiver");
+	});
+
+	test("answers stay within their budget", () => {
+		for (let maxTokens = 200; maxTokens <= 600; maxTokens += 20) {
+			for (const [tool, args] of [
+				["affected", { files: ["src/cart.ts"] }],
+				["impact", { symbol: "Cart" }],
+				["callees", { symbol: "checkout" }],
+			] as const) {
+				const text = query(tool, { ...args, maxTokens } as Args);
+				expect(estimateTokens(text)).toBeLessThanOrEqual(maxTokens);
+			}
+		}
+	});
+});

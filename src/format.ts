@@ -1,11 +1,13 @@
 import type {
 	AffectedResult,
+	AmbiguousCallees,
 	ContextEntry,
 	Edge,
 	ExploreFile,
 	FileInfo,
 	ImpactEntry,
 	Lookup,
+	PossibleCallerSummary,
 	PossibleCallers,
 	Resolution,
 	Status,
@@ -186,9 +188,30 @@ function edgeTag(edge: Edge): string {
 
 /** "3 call(s) named save have an unknown receiver": why these references have no target. */
 function ambiguousSubject(s: SymbolInfo, possible: PossibleCallers): string {
-	const noun = possible.calls === possible.total ? "call(s)" : "reference(s)";
+	const noun = ambiguousNoun(possible);
 	const why = s.parentId === null ? "match more than one declaration" : "have an unknown receiver";
 	return `${possible.total} ${noun} named ${s.name} ${why}`;
+}
+
+/** "call(s)" unless some of the references are something else. */
+function ambiguousNoun(left: { total: number; calls: number }): string {
+	return left.calls === left.total ? "call(s)" : "reference(s)";
+}
+
+const NAMES_SHOWN = 3;
+
+/** "astrograph_callers #3 (save: 2), #8 (total: 1) (+2 more name(s))". */
+function listWith({ targets }: PossibleCallerSummary): string {
+	const shown = targets.slice(0, NAMES_SHOWN).map((t) => `#${t.id} (${t.name}: ${t.count})`);
+	const more = targets.length > NAMES_SHOWN ? ` (+${targets.length - NAMES_SHOWN} more name(s))` : "";
+	return `astrograph_callers ${shown.join(", ")}${more}`;
+}
+
+/** Why an empty `callees` or `trace` may be missing something, and where to look. */
+function ambiguousCalleesNote(s: SymbolInfo, left: AmbiguousCallees): string {
+	const more = left.names.length > NAMES_SHOWN ? `, +${left.names.length - NAMES_SHOWN} more` : "";
+	const names = `${left.names.slice(0, NAMES_SHOWN).join(", ")}${more}`;
+	return `${left.total} ${ambiguousNoun(left)} in ${s.qualifiedName} have an unknown target (${names}): several symbols share the name. List them: astrograph_callees #${s.id} with includeExternal.`;
 }
 
 export function formatCallers(
@@ -279,12 +302,16 @@ function enclosing(edge: Edge): string {
 export function formatCallees(
 	lookup: Lookup & { symbol: SymbolInfo },
 	edges: Edge[],
+	/** Only asked for when `edges` is empty. */
+	ambiguous: AmbiguousCallees | undefined,
 	page: Page,
 	maxTokens: number,
 ): string {
 	const s = lookup.symbol;
 	const out = new Out(maxTokens);
-	if (edges.length === 0) {
+	if (edges.length === 0 && ambiguous?.total) {
+		out.add(`No resolved reference from ${s.qualifiedName} to an indexed symbol.`, ambiguousCalleesNote(s, ambiguous));
+	} else if (edges.length === 0) {
 		out.add(`${s.qualifiedName} references no indexed symbols.`);
 	} else {
 		out.add(`${edges.length} symbol(s) referenced by ${s.kind} ${s.qualifiedName} (call line → target):`);
@@ -313,16 +340,35 @@ export function formatImpact(
 	lookup: Lookup & { symbol: SymbolInfo },
 	entries: ImpactEntry[],
 	possible: PossibleCallers,
+	members: PossibleCallerSummary,
 	page: Page,
 	maxTokens: number,
 ): string {
 	const s = lookup.symbol;
-	const note = possible.total
-		? `${ambiguousSubject(s, possible)} and may also target this ${s.kind}; they are not traversed. List them with astrograph_callers #${s.id}.`
-		: "";
+	const notes: string[] = [];
+	if (possible.total) {
+		notes.push(
+			`${ambiguousSubject(s, possible)} and may also target this ${s.kind}; they are not traversed. List them with astrograph_callers #${s.id}.`,
+		);
+	}
+	const files = new Set(entries.map((e) => e.symbol.path));
+	const head = entries.length
+		? `Changing ${s.kind} ${s.qualifiedName} may affect ${entries.length} symbol(s) in ${files.size} file(s):`
+		: `No resolved reference path leads to ${s.qualifiedName}.`;
+	if (members.total) {
+		const long = `${members.total} ${ambiguousNoun(members)} with an unknown receiver may target a member of ${s.qualifiedName} (or a namesake); they are not traversed. List them: ${listWith(members)}`;
+		// Too small a budget keeps the count and drops how to list them.
+		const used = estimateTokens([head, ...notes, long].join("\n")) + (entries.length ? RESERVE : 0);
+		notes.push(
+			used < maxTokens
+				? long
+				: `${members.total} possible member ${ambiguousNoun(members)} not traversed; raise maxTokens`,
+		);
+	}
+	const note = notes.join("\n");
 	if (entries.length === 0) {
 		const out = new Out(maxTokens);
-		if (note) out.add(`No resolved reference path leads to ${s.qualifiedName}.`, note);
+		if (note) out.add(head, ...notes);
 		else out.add(`Nothing in the index depends on ${s.qualifiedName}.`);
 		alsoMatches(out, lookup);
 		return out.toString();
@@ -336,8 +382,7 @@ export function formatImpact(
 		.some((e) => e.resolution === "inferred");
 	const reserve = (hasInferredOnPage ? RESERVE_WITH_NOTE : RESERVE) + (note ? estimateTokens(note) + 1 : 0);
 	const out = new Out(maxTokens, reserve);
-	const files = new Set(entries.map((e) => e.symbol.path));
-	out.add(`Changing ${s.kind} ${s.qualifiedName} may affect ${entries.length} symbol(s) in ${files.size} file(s):`);
+	out.add(head);
 	const shown = renderList(
 		out,
 		sorted,
@@ -347,7 +392,7 @@ export function formatImpact(
 		(e) => `${e.depth === 1 ? "direct" : `depth ${e.depth}`}  ${e.symbol.path}`,
 	);
 	inferredNote(out, sorted.slice(page.offset, shown));
-	if (note) out.add(note);
+	out.add(...notes);
 	alsoMatches(out, lookup);
 	return out.toString();
 }
@@ -376,8 +421,20 @@ export function formatAffectedSummary(result: AffectedResult): string[] {
 	return lines;
 }
 
-export function formatAffected(result: AffectedResult, page: Page, maxTokens: number): string {
+export function formatAffected(
+	result: AffectedResult,
+	possible: PossibleCallerSummary,
+	page: Page,
+	maxTokens: number,
+): string {
 	const out = new Out(maxTokens).add(...formatAffectedSummary(result));
+	if (possible.total) {
+		const count = `  possible callers: ${possible.total} (${possible.inTests} in files with tests)`;
+		// The count is never dropped; how to list them is, when the budget is too small for it.
+		if (!out.fit(`${count}, ambiguous: not counted or followed. List them: ${listWith(possible)}`)) {
+			out.add(`${count}; raise maxTokens`);
+		}
+	}
 
 	type Row = { section: string; text: string };
 	const rows: Row[] = [];
@@ -437,7 +494,7 @@ export function formatAffected(result: AffectedResult, page: Page, maxTokens: nu
 		if (result.files.length > 0) {
 			out.add(
 				"",
-				"No static references found for the indexed file(s). No static path does not imply tests can be skipped.",
+				`No ${possible.total ? "resolved static reference" : "static references"} found for the indexed file(s). No static path does not imply tests can be skipped.`,
 			);
 		}
 		return out.toString();
@@ -458,9 +515,15 @@ export function formatTrace(
 	from: SymbolInfo,
 	to: SymbolInfo,
 	steps: TraceStep[] | undefined,
+	/** Only asked for when there is no path. */
+	ambiguous: AmbiguousCallees | undefined,
 	maxDepth: number,
 ): string {
-	if (!steps) return `No reference path from ${from.qualifiedName} to ${to.qualifiedName} within ${maxDepth} hops.`;
+	if (!steps) {
+		const none = `path from ${from.qualifiedName} to ${to.qualifiedName} within ${maxDepth} hops.`;
+		if (!ambiguous?.total) return `No reference ${none}`;
+		return `No resolved reference ${none}\n${ambiguousCalleesNote(from, ambiguous)}`;
+	}
 	const lines = [
 		`Static reference path from ${from.qualifiedName} to ${to.qualifiedName} (${steps.length - 1} hop(s)):`,
 	];

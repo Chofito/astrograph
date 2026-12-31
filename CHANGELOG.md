@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `affected`, `trace`, `callees` and `impact` on a class no longer leave ambiguous calls out without
+  saying so ([#99](https://github.com/Chofito/astrograph/issues/99)). `affected` counts the possible
+  callers of the changed files, and how many are in files with tests. `trace` and `callees` report
+  the ambiguous calls of the starting symbol when they would otherwise find nothing. `impact` on a
+  class counts possible calls to its members. Each says how to list them. Those calls are never
+  followed or added to results.
 - `callers`, `impact` and `node` no longer leave ambiguous calls out without saying so
   ([#88](https://github.com/Chofito/astrograph/issues/88)). When a call with an unknown receiver
   may target the symbol or another with the same name, `callers` lists it apart with `path:line`
