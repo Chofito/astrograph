@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Opening an index waits while another process holds its lock. Before, commands or MCP sessions
-  started at the same moment could fail with `database is locked`
+- Opening an index waits while another process holds its lock or is still creating it. Before,
+  commands or MCP sessions started at the same moment could fail with `database is locked`, or
+  delete the index that another one was creating
   ([#93](https://github.com/Chofito/astrograph/issues/93)).
 - **Stricter input:** specs, bindings and evidence with a number that would change when read
   (`9007199254740993`, `1e-400`, `0.1000000000000000055`) no longer validate. Before, `spec check`
