@@ -140,7 +140,12 @@ export function formatNode(
 	);
 	if (extra.parent) out.add(`  member of: ${extra.parent.qualifiedName}  #${extra.parent.id}`);
 	out.add(`  referenced by: ${extra.callers}   references: ${extra.callees}`);
-	if (extra.code) out.add("", codeBlock(s, extra.code, out.left - 30));
+	if (extra.code) {
+		const block = codeBlock(s, extra.code, out.left - 30);
+		if (!out.fit(`\n${block}`)) {
+			out.add("", `… lines ${s.startLine}-${s.endLine} not shown (budget); read them directly or raise maxTokens`);
+		}
+	}
 	if (extra.members.length > 0) {
 		out.add("", `members (${extra.members.length}):`);
 		renderList(
@@ -397,14 +402,16 @@ export function formatExplore(query: string, files: ExploreFile[], maxTokens: nu
 		for (const block of file.blocks) {
 			const header = printedHeader ? "" : `\n# ${file.path}\n`;
 			const room = out.left - estimateTokens(header) - 20;
-			if (room < 120) {
+			if (
+				room >= 120 &&
+				out.fit(
+					`${header}${block.symbol.kind} ${block.symbol.qualifiedName}  #${block.symbol.id}\n${codeBlock(block.symbol, block.code, room)}`,
+				)
+			) {
+				printedHeader = true;
+			} else {
 				skipped.push(block.symbol);
-				continue;
 			}
-			out.fit(
-				`${header}${block.symbol.kind} ${block.symbol.qualifiedName}  #${block.symbol.id}\n${codeBlock(block.symbol, block.code, room)}`,
-			);
-			printedHeader = true;
 		}
 	}
 	if (skipped.length > 0) {
