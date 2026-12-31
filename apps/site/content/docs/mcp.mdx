@@ -38,6 +38,7 @@ To configure a host by hand:
 | `astrograph_affected` | Deduplicated dependents, candidate tests, shared setup and fallbacks for changed files (static reachability only). |
 | `astrograph_trace` | How one symbol reaches another. |
 | `astrograph_explore` | Source for several names at once, grouped by file. |
+| `astrograph_rules` | The approved rules behind a rule ID, operation or mapped symbol, with contradictions and missing evidence first (experimental). |
 | `astrograph_files` | Which files are indexed. |
 | `astrograph_status` | Index health. |
 
@@ -45,6 +46,9 @@ Every tool accepts `maxTokens` (list tools also `limit` and `offset`) and an opt
 launched it in. Before each call the server re-syncs changed files, so results always match the
 working tree. Each answer ends with a one-line banner with its approximate token cost, the index size and the
 last sync. Answers never cut silently: a cut list or code block says what is missing and how to get it.
+
+`astrograph_rules` ends with a `resume` handle instead of an offset. The handle alone continues or
+reopens the answer in a new session. It is refused once the spec, source, bindings or evidence change.
 
 ## When grep is better
 

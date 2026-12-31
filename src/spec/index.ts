@@ -66,6 +66,15 @@ export {
 	type UnchangedCaller,
 	type UnmappedEntry,
 } from "./review";
+export {
+	queryRules,
+	type RulesInput,
+	RulesQueryError,
+	TARGET_KINDS,
+	type TargetKind,
+	VIEWS,
+	type View,
+} from "./rules";
 export { SPEC_SCHEMA, SPEC_SCHEMA_VERSION, STABLE_ID_PATTERN, validateSpecSchema } from "./schema";
 export type {
 	DiagnosticStage,
