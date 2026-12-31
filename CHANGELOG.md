@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New `spec render <file>` prints the rules of a spec as Markdown: ID, title, reason, operations and a
+  table with the input and expected result of each example. `--compare <markdown-file>` checks a saved
+  copy without changing it, exits 1 when it differs and names the rule, case and column
+  ([#32](https://github.com/Chofito/astrograph/issues/32)).
 - `callers`, `impact` and `node` no longer leave ambiguous calls out without saying so
   ([#88](https://github.com/Chofito/astrograph/issues/88)). When a call with an unknown receiver
   may target the symbol or another with the same name, `callers` lists it apart with `path:line`

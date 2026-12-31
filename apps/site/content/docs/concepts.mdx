@@ -88,3 +88,7 @@ spec file with `astrograph spec validate <file>` — no source files, index, or 
 - **Semantic checks:** Rejects duplicate operation or rule IDs, duplicate example names within a
   rule, unknown or unlisted operations, and conflicting expectations for identical inputs (keeping
   numbers and strings distinct).
+- **Markdown view:** `astrograph spec render <file>` prints each rule with its reason, operations and
+  a table of inputs and expected results. The examples are expectations, never reported as executed.
+  The first line is a marker with the source rule IDs. The page is a copy of the spec, so it does not
+  count as separate support for a rule.

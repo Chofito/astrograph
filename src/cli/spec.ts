@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { findProjectRoot, Project, type SymbolInfo } from "../core";
 import {
@@ -6,6 +6,7 @@ import {
 	type BindingsResolution,
 	type CaseEvaluation,
 	canonicalJson,
+	compareRules,
 	computeSourceRevision,
 	diffDirectoryFiles,
 	type EvidenceDocument,
@@ -18,11 +19,13 @@ import {
 	type ResolvedBindingEntry,
 	type ReverseBindingLookup,
 	readGitFileAtRef,
+	renderRules,
 	resolveBindings,
 	reverseLookupBindings,
 	reviewChange,
 	type SpecDiagnostic,
 	type SpecValidationSuccess,
+	type ViewDifference,
 	validateBindingsFile,
 	validateBindingsSource,
 	validateEvidenceFile,
@@ -48,6 +51,7 @@ Experimental rule specifications and operation bindings.
 
 Subcommands
   validate <file>         validate a YAML rule spec and report planned cases (no index required)
+  render <file>           print the rules as Markdown, or compare a Markdown file with them
   bindings <file>         resolve operation-to-symbol bindings or reverse-lookup an entry symbol
   check <file>            compare approved examples against independent, revision-specific observations
   review <file>           compare an explicit baseline with a proposed revision and report drift
@@ -59,6 +63,17 @@ const VALIDATE_USAGE = `Usage: astrograph spec validate <file>
 Validate a versioned YAML rule spec (JSON-compatible subset) without requiring
 source files, an index, or network access. Reports planned cases with no
 implementation evidence and never writes to disk.`;
+
+const RENDER_USAGE = `Usage: astrograph spec render <file> [--compare <markdown-file>]
+
+Print the rules of a spec as Markdown: id, title, reason, operations and a table
+with the input and expected result of each example. The examples are expectations;
+nothing is executed. Needs no index and never writes a file.
+
+Options:
+      --compare <markdown-file>  Compare this file with the rendered rules instead of printing them.
+                                 Exits 1 and names each rule and case that differs. Line endings
+                                 and final newlines are ignored.`;
 
 const BINDINGS_USAGE = `Usage: astrograph spec bindings <spec-file> [options]
 
@@ -113,6 +128,9 @@ export async function runSpec(args: string[], ctx: CliContext): Promise<CliRunRe
 	if (subcommand === "validate") {
 		return runSpecValidate(rest, ctx);
 	}
+	if (subcommand === "render") {
+		return runSpecRender(rest, ctx);
+	}
 	if (subcommand === "bindings") {
 		return await runSpecBindings(rest, ctx);
 	}
@@ -149,6 +167,61 @@ function runSpecValidate(args: string[], ctx: CliContext): CliRunResult {
 		stdout: "",
 		stderr: `${formatInvalidResult("spec", result.diagnostics)}\n`,
 	};
+}
+
+function runSpecRender(args: string[], ctx: CliContext): CliRunResult {
+	const parsed = parseCommandArgs(args, { help: { type: "boolean", short: "h" }, compare: { type: "string" } });
+	if (booleanValue(parsed.values, "help")) return ok(RENDER_USAGE);
+
+	if (parsed.positionals.length === 0) {
+		throw new CliError(`missing <file>\n\n${RENDER_USAGE}`);
+	}
+	if (parsed.positionals.length > 1) {
+		throw new CliError(`unexpected argument "${parsed.positionals[1]}"\n\n${RENDER_USAGE}`);
+	}
+
+	const specInput = parsed.positionals[0] as string;
+	const result = validateSpecFile(resolve(ctx.cwd, specInput), specInput);
+	if (!result.ok) {
+		return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("spec", result.diagnostics)}\n` };
+	}
+
+	const rendered = renderRules(result.document);
+	const documentInput = stringValue(parsed.values, "compare");
+	if (documentInput === undefined) return ok(rendered);
+
+	const documentPath = resolve(ctx.cwd, documentInput);
+	const stats = statSync(documentPath, { throwIfNoEntry: false });
+	if (!stats?.isFile()) {
+		const message = `cannot read ${documentInput}: ${stats ? "not a regular file" : "no such file"}`;
+		return { exitCode: 1, stdout: "", stderr: `${style.error("error:")} ${message}\n` };
+	}
+	const differences = compareRules(rendered, readFileSync(documentPath, "utf8"));
+	return {
+		exitCode: differences.length === 0 ? 0 : 1,
+		stdout: `${formatViewDifferences(differences, documentInput, specInput)}\n`,
+		stderr: "",
+	};
+}
+
+const MAX_VIEW_DIFFERENCES = 20;
+
+function formatViewDifferences(differences: ViewDifference[], document: string, spec: string): string {
+	if (differences.length === 0) return `${style.success("[current]")} ${document} shows the rules in ${spec}`;
+
+	const lines = [
+		`${style.warn("[stale]")} ${document} does not show the rules in ${spec} (${plural(differences.length, "difference")})`,
+	];
+	for (const d of differences.slice(0, MAX_VIEW_DIFFERENCES)) {
+		const note = d.note ? `: ${d.note}` : "";
+		lines.push(`  ${d.where}${note}${d.line ? ` (line ${d.line})` : ""}`);
+		if (d.document !== undefined) lines.push(`    document: ${d.document}`);
+		if (d.spec !== undefined) lines.push(`    spec:     ${d.spec}`);
+	}
+	const rest = differences.length - MAX_VIEW_DIFFERENCES;
+	if (rest > 0) lines.push(`  … and ${rest} more`);
+	lines.push("To update it, save the output of `astrograph spec render` over it.");
+	return lines.join("\n");
 }
 
 async function runSpecBindings(args: string[], ctx: CliContext): Promise<CliRunResult> {

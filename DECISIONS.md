@@ -7,6 +7,16 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 
 ---
 
+**2026-12-31 — A rendered view is a literal copy: marked on its first line, compared as a whole.**
+*Why:* the view exists to be reviewed, so text from the spec is escaped and shown as written. Reading
+it as Markdown would let a reason add a heading, a table row or a second marker. Keys are sorted and
+no path or revision is printed, so only a change of meaning changes the page. The marker counts only
+on the first line because documentation, ours included, quotes it. It has no digest: a digest could
+not say what changed, and after an edit by hand the page must still be recognized as generated, not
+taken for an authored document. `--compare` renders again and decides. The cost: Markdown in a reason
+shows its backticks, and a formatter that realigns the tables makes the view stale.
+*Revisit if:* authors need formatting in reasons, or projects cannot keep formatters off the file.
+
 **2026-12-31 — Ambiguous calls are reported beside the graph, never inside it.**
 *Why:* `callers` answered "1 reference" while several more calls had no target only because two
 declarations shared the name, and an agent took the answer as complete. Adding them to the
