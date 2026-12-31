@@ -6,6 +6,7 @@ import type {
 	FileInfo,
 	ImpactEntry,
 	Lookup,
+	Resolution,
 	Status,
 	SymbolInfo,
 	TraceStep,
@@ -32,7 +33,10 @@ export class Out {
 	private readonly lines: string[] = [];
 	private used = 0;
 
-	constructor(readonly maxTokens: number) {}
+	constructor(
+		readonly maxTokens: number,
+		private readonly reserve = RESERVE,
+	) {}
 
 	/** Always added: headers and notes. */
 	add(...lines: string[]): this {
@@ -46,7 +50,7 @@ export class Out {
 	/** Added only if it fits while keeping room for a closing note. */
 	fit(text: string): boolean {
 		const cost = estimateTokens(text) + 1;
-		if (this.used + cost > this.maxTokens - RESERVE) return false;
+		if (this.used + cost > this.maxTokens - this.reserve) return false;
 		this.lines.push(text);
 		this.used += cost;
 		return true;
@@ -54,7 +58,7 @@ export class Out {
 
 	/** Tokens still available for content. */
 	get left(): number {
-		return this.maxTokens - RESERVE - this.used;
+		return this.maxTokens - this.reserve - this.used;
 	}
 
 	toString(): string {
@@ -79,7 +83,7 @@ function renderList<T>(
 	group?: (item: T) => string,
 	/** How to get the rest when there is no `offset` to continue with. */
 	hint?: string,
-): void {
+): number {
 	const end = Math.min(items.length, page.offset + page.limit);
 	let current: string | undefined;
 	let shown = page.offset;
@@ -100,6 +104,7 @@ function renderList<T>(
 				: `continue with offset=${shown}`);
 		out.add(`… ${items.length - shown} more (${range}); ${how}`);
 	}
+	return shown;
 }
 
 export function symbolLine(s: SymbolInfo): string {
@@ -140,7 +145,12 @@ export function formatNode(
 	);
 	if (extra.parent) out.add(`  member of: ${extra.parent.qualifiedName}  #${extra.parent.id}`);
 	out.add(`  referenced by: ${extra.callers}   references: ${extra.callees}`);
-	if (extra.code) out.add("", codeBlock(s, extra.code, out.left - 30));
+	if (extra.code) {
+		const block = codeBlock(s, extra.code, out.left - 30);
+		if (!out.fit(`\n${block}`)) {
+			out.add("", `… lines ${s.startLine}-${s.endLine} not shown (budget); read them directly or raise maxTokens`);
+		}
+	}
 	if (extra.members.length > 0) {
 		out.add("", `members (${extra.members.length}):`);
 		renderList(
@@ -211,9 +221,13 @@ export function formatCallees(
 	return out.toString();
 }
 
-function inferredNote(out: Out, edges: Edge[]): void {
-	if (edges.some((e) => e.resolution === "inferred")) {
-		out.add("[inferred] = matched by a unique method name; the receiver's type was not known.");
+const INFERRED_NOTE = "[inferred] = matched by a unique method name; the receiver's type was not known.";
+/** Room kept for both "… N more" and `INFERRED_NOTE`. */
+const RESERVE_WITH_NOTE = Math.max(RESERVE, 29 + estimateTokens(INFERRED_NOTE) + 1);
+
+function inferredNote(out: Out, items: readonly { resolution: Resolution }[]): void {
+	if (items.some((e) => e.resolution === "inferred")) {
+		out.add(INFERRED_NOTE);
 	}
 }
 
@@ -224,24 +238,30 @@ export function formatImpact(
 	maxTokens: number,
 ): string {
 	const s = lookup.symbol;
-	const out = new Out(maxTokens);
 	if (entries.length === 0) {
-		out.add(`Nothing in the index depends on ${s.qualifiedName}.`);
-	} else {
-		const files = new Set(entries.map((e) => e.symbol.path));
-		out.add(`Changing ${s.kind} ${s.qualifiedName} may affect ${entries.length} symbol(s) in ${files.size} file(s):`);
-		const sorted = [...entries].sort(
-			(a, b) =>
-				a.depth - b.depth || a.symbol.path.localeCompare(b.symbol.path) || a.symbol.startLine - b.symbol.startLine,
-		);
-		renderList(
-			out,
-			sorted,
-			page,
-			(e) => `    :${e.symbol.startLine}  ${e.symbol.kind} ${e.symbol.qualifiedName}  #${e.symbol.id}`,
-			(e) => `${e.depth === 1 ? "direct" : `depth ${e.depth}`}  ${e.symbol.path}`,
-		);
+		const out = new Out(maxTokens).add(`Nothing in the index depends on ${s.qualifiedName}.`);
+		alsoMatches(out, lookup);
+		return out.toString();
 	}
+	const sorted = [...entries].sort(
+		(a, b) =>
+			a.depth - b.depth || a.symbol.path.localeCompare(b.symbol.path) || a.symbol.startLine - b.symbol.startLine,
+	);
+	const hasInferredOnPage = sorted
+		.slice(page.offset, page.offset + page.limit)
+		.some((e) => e.resolution === "inferred");
+	const out = new Out(maxTokens, hasInferredOnPage ? RESERVE_WITH_NOTE : RESERVE);
+	const files = new Set(entries.map((e) => e.symbol.path));
+	out.add(`Changing ${s.kind} ${s.qualifiedName} may affect ${entries.length} symbol(s) in ${files.size} file(s):`);
+	const shown = renderList(
+		out,
+		sorted,
+		page,
+		(e) =>
+			`    :${e.symbol.startLine}  ${e.symbol.kind} ${e.symbol.qualifiedName}  #${e.symbol.id}${e.resolution === "exact" ? "" : `  [${e.resolution}]`}`,
+		(e) => `${e.depth === 1 ? "direct" : `depth ${e.depth}`}  ${e.symbol.path}`,
+	);
+	inferredNote(out, sorted.slice(page.offset, shown));
 	alsoMatches(out, lookup);
 	return out.toString();
 }
@@ -397,14 +417,16 @@ export function formatExplore(query: string, files: ExploreFile[], maxTokens: nu
 		for (const block of file.blocks) {
 			const header = printedHeader ? "" : `\n# ${file.path}\n`;
 			const room = out.left - estimateTokens(header) - 20;
-			if (room < 120) {
+			if (
+				room >= 120 &&
+				out.fit(
+					`${header}${block.symbol.kind} ${block.symbol.qualifiedName}  #${block.symbol.id}\n${codeBlock(block.symbol, block.code, room)}`,
+				)
+			) {
+				printedHeader = true;
+			} else {
 				skipped.push(block.symbol);
-				continue;
 			}
-			out.fit(
-				`${header}${block.symbol.kind} ${block.symbol.qualifiedName}  #${block.symbol.id}\n${codeBlock(block.symbol, block.code, room)}`,
-			);
-			printedHeader = true;
 		}
 	}
 	if (skipped.length > 0) {

@@ -17,6 +17,12 @@ ${"    // An item in the parcel.\n".repeat(80)}    return 42;
   }
 }
 export function parcelLabel() { return "${"x".repeat(4096)}"; }`,
+	"src/wide.ts": `export const wideTable = "${"a".repeat(6000)}";
+export const wideSmall = 1;`,
+	"src/z.ts": `export const wideOther = 2;`,
+	"src/long-line.ts": `export function longFirstLine() { const s = "${"b".repeat(6000)}";
+  return s;
+}`,
 	"src/lib/db.ts": `
 		export class Database {
 			query(sql: string) { return sql; }
@@ -211,6 +217,24 @@ export function parcelLabel() { return "${"x".repeat(4096)}"; }`,
 		export function untypedCheckout(gateway: any) { return gateway.uniqueGatewayCharge(); }`,
 	"src/isolated.ts": `
 		export function isolatedHelper() { return 42; }`,
+	"src/store.ts": `
+		export class Store {
+			persistOrder(id: string) { return id; }
+			commitOrder(id: string) { return id; }
+		}`,
+	"src/store-use.ts": `
+		export function save(store) { return store.persistOrder("1"); }
+		export function outer() { return save(null); }`,
+	"src/store-mixed.ts": `
+		import { Store } from "./store";
+		export function commitExact(store: Store) { return store.commitOrder("1"); }
+		export function commitBoth(store, typed: Store) {
+			store.commitOrder("1");
+			return commitExact(typed);
+		}
+		export function commitCaller(store, typed: Store) {
+			return commitBoth(store, typed);
+		}`,
 	"test/billing.test.ts": `
 		import { beforeAll, describe, it, test } from "bun:test";
 		import {
@@ -490,10 +514,84 @@ describe("queries", () => {
 	test("impact includes transitive dependents", () => {
 		const query = project.graph.lookup("Database.query").symbol;
 		if (!query) throw new Error("missing query");
-		const names = project.graph.impact(query, 3).map((e) => e.symbol.qualifiedName);
+		const entries = project.graph.impact(query, 3);
+		const names = entries.map((e) => e.symbol.qualifiedName);
 		expect(names).toContain("UserRepo.find");
 		expect(names).toContain("Profile");
 		expect(names).toContain("App");
+		expect(entries.every((e) => e.resolution === "exact")).toBe(true);
+
+		const text = run("impact", { symbol: "Database.query", depth: 3 });
+		expect(text).not.toContain("[inferred]");
+	});
+
+	test("impact tags entries reachable only through inferred paths and explains the tag once", () => {
+		const persist = project.graph.lookup("Store.persistOrder").symbol;
+		if (!persist) throw new Error("missing Store.persistOrder");
+		expect(project.graph.impact(persist, 2).map((e) => `${e.symbol.qualifiedName}@${e.depth}:${e.resolution}`)).toEqual(
+			["save@1:inferred", "outer@2:inferred"],
+		);
+
+		const text = run("impact", { symbol: "Store.persistOrder", depth: 2 });
+		expect(text).toMatch(/function save\s+#\d+\s+\[inferred\]/);
+		expect(text).toMatch(/function outer\s+#\d+\s+\[inferred\]/);
+		const note = "[inferred] = matched by a unique method name; the receiver's type was not known.";
+		expect(text.split(note)).toHaveLength(2);
+	});
+
+	test("impact clears inferred when a longer exact path reaches the symbol within depth, keeping shortest depth", () => {
+		const commit = project.graph.lookup("Store.commitOrder").symbol;
+		if (!commit) throw new Error("missing Store.commitOrder");
+
+		const byKey = (depth: number) =>
+			project.graph
+				.impact(commit, depth)
+				.map((e) => `${e.symbol.qualifiedName}@${e.depth}:${e.resolution}`)
+				.sort();
+
+		// At depth 1: commitExact is exact; commitBoth only has the depth-1 inferred edge.
+		expect(byKey(1)).toEqual(["commitBoth@1:inferred", "commitExact@1:exact"]);
+
+		// At depth 2: commitBoth now has an exact path of length 2 (via commitExact),
+		// stays at shortest depth 1, and is untagged; commitCaller's exact path is length 3 (> 2).
+		expect(byKey(2)).toEqual(["commitBoth@1:exact", "commitCaller@2:inferred", "commitExact@1:exact"]);
+
+		const d2Text = run("impact", { symbol: "Store.commitOrder", depth: 2 });
+		expect(d2Text).toMatch(/direct\s+src\/store-mixed\.ts[\s\S]*function commitBoth\s+#\d+(?!\s+\[inferred\])/);
+		expect(d2Text).toMatch(/depth 2\s+src\/store-mixed\.ts[\s\S]*function commitCaller\s+#\d+\s+\[inferred\]/);
+		expect(d2Text).toContain("[inferred] = matched by a unique method name; the receiver's type was not known.");
+
+		// At depth 3: commitCaller now has a length-3 exact path, stays at depth 2, and has no tag or note.
+		expect(byKey(3)).toEqual(["commitBoth@1:exact", "commitCaller@2:exact", "commitExact@1:exact"]);
+		const d3Text = run("impact", { symbol: "Store.commitOrder", depth: 3 });
+		expect(d3Text).not.toContain("[inferred]");
+	});
+
+	test("impact shows the inferred note only when a tag is on the page and fits the budget", () => {
+		const note = "[inferred] = matched by a unique method name; the receiver's type was not known.";
+
+		// Page 1 shows only the two exact depth-1 entries; the inferred depth-2 entry is on page 2.
+		const page1 = run("impact", { symbol: "Store.commitOrder", depth: 2, limit: 2, offset: 0 });
+		expect(page1).toContain("commitExact");
+		expect(page1).toContain("commitBoth");
+		expect(page1).not.toContain("[inferred]");
+		expect(page1).toContain("continue with offset=2");
+
+		const page2 = run("impact", { symbol: "Store.commitOrder", depth: 2, limit: 2, offset: 2 });
+		expect(page2).toMatch(/function commitCaller\s+#\d+\s+\[inferred\]/);
+		expect(page2).toContain(note);
+
+		// Tight budget where a tagged entry fits: the note still fits within maxTokens.
+		const tight = run("impact", { symbol: "Store.persistOrder", depth: 2, maxTokens: 90 });
+		expect(tight).toMatch(/function save\s+#\d+\s+\[inferred\]/);
+		expect(tight).toContain("… 1 more");
+		expect(tight).toContain(note);
+		expect(estimateTokens(tight)).toBeLessThanOrEqual(90);
+
+		// Tiny budget where no entry fits: neither tag nor note appears.
+		const tiny = run("impact", { symbol: "Store.persistOrder", depth: 2, maxTokens: 55 });
+		expect(tiny).toContain("showing 1–0 of 2");
+		expect(tiny).not.toContain("[inferred]");
 	});
 
 	test("trace includes the outbound line on a single hop", () => {
@@ -611,6 +709,99 @@ describe("budgets", () => {
 		expect(tiny.match(/^## .+$/gm)).toHaveLength(1);
 		expect(tiny).toContain("raise maxTokens");
 		expect(tiny).toContain("… and 2 more");
+	});
+
+	test("explore accounts for every selected symbol and keeps file headers when a line exceeds the budget", () => {
+		const selected = project.graph.explore({ query: "wide", maxFiles: 12 });
+		const pathByName = new Map(selected.flatMap((f) => f.blocks.map((b) => [b.symbol.qualifiedName, f.path])));
+		const total = pathByName.size;
+		expect(total).toBe(3);
+
+		for (const maxTokens of [80, 110, 200, 400, 1500, 2000, 4000]) {
+			const text = run("explore", { query: "wide", maxTokens });
+			const skipMatch = /\n\n(\d+) more matching symbol\(s\) without source[^\n]*\n([\s\S]*)$/.exec(text);
+			const body = skipMatch ? text.slice(0, skipMatch.index) : text;
+
+			// Every shown symbol must appear under its own file's header.
+			const shownNames: string[] = [];
+			let currentFile: string | undefined;
+			let inFence = false;
+			for (const line of body.split("\n")) {
+				if (line.startsWith("```")) {
+					inFence = !inFence;
+					continue;
+				}
+				if (inFence) continue;
+				if (line.startsWith("# ")) {
+					currentFile = line.slice(2);
+					continue;
+				}
+				const sym = /^(?:constant|function|class|method|interface|type|property|enum) (\S+) {2}#\d+$/.exec(line);
+				if (sym?.[1]) {
+					expect(currentFile).toBe(pathByName.get(sym[1]));
+					shownNames.push(sym[1]);
+				}
+			}
+
+			const listedNames: string[] = [];
+			let counted = 0;
+			if (skipMatch) {
+				const tail = skipMatch[2] ?? "";
+				for (const line of tail.split("\n")) {
+					const more = /^ {2}… and (\d+) more$/.exec(line);
+					if (more?.[1]) {
+						counted = Number(more[1]);
+						continue;
+					}
+					const sym = /^ {2}(?:constant|function|class|method|interface|type|property|enum) (\S+) {2}/.exec(line);
+					if (sym?.[1]) listedNames.push(sym[1]);
+				}
+				expect(listedNames.length + counted).toBe(Number(skipMatch[1]));
+			}
+
+			expect(new Set([...shownNames, ...listedNames]).size).toBe(shownNames.length + listedNames.length);
+			expect(shownNames.length + listedNames.length + counted).toBe(total);
+			expect(estimateTokens(text)).toBeLessThanOrEqual(maxTokens);
+
+			if (maxTokens === 400 || maxTokens === 1500) {
+				expect(shownNames).toContain("wideSmall");
+				expect(shownNames).not.toContain("wideTable");
+				expect(listedNames).toContain("wideTable");
+				expect(text).not.toContain("a".repeat(32));
+			}
+			if (maxTokens >= 2000) {
+				expect(shownNames).toHaveLength(total);
+				expect(listedNames).toHaveLength(0);
+				expect(counted).toBe(0);
+				expect(text).toContain("a".repeat(6000));
+			}
+		}
+	});
+
+	test("node --include-code stays within maxTokens and names missing lines when the first line is too long", () => {
+		for (const maxTokens of [200, 400, 1500]) {
+			const single = run("node", { symbol: "wideTable", includeCode: true, maxTokens });
+			expect(estimateTokens(single)).toBeLessThanOrEqual(maxTokens);
+			expect(single).toContain("… lines 1-1 not shown (budget); read them directly or raise maxTokens");
+			expect(single).not.toContain("a".repeat(200));
+
+			const multi = run("node", { symbol: "longFirstLine", includeCode: true, maxTokens });
+			expect(estimateTokens(multi)).toBeLessThanOrEqual(maxTokens);
+			expect(multi).toContain("… lines 1-3 not shown (budget); read them directly or raise maxTokens");
+			expect(multi).not.toContain("b".repeat(200));
+		}
+
+		for (const maxTokens of [2000, 4000]) {
+			const single = run("node", { symbol: "wideTable", includeCode: true, maxTokens });
+			expect(estimateTokens(single)).toBeLessThanOrEqual(maxTokens);
+			expect(single).toContain("a".repeat(6000));
+			expect(single).not.toContain("not shown (budget)");
+
+			const multi = run("node", { symbol: "longFirstLine", includeCode: true, maxTokens });
+			expect(estimateTokens(multi)).toBeLessThanOrEqual(maxTokens);
+			expect(multi).toContain("b".repeat(6000));
+			expect(multi).not.toContain("not shown (budget)");
+		}
 	});
 
 	test("lists say what was cut and how to continue", () => {

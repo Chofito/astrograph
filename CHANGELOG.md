@@ -7,6 +7,12 @@
   baseline as missing and `--base-dir` could read the proposed files as the baseline. A spec or
   bindings file outside the project is now an error that points to `--base-spec` or
   `--base-bindings` ([#84](https://github.com/Chofito/astrograph/issues/84)).
+- `impact` now tags entries reachable only through inferred paths with `[inferred]` and prints the
+  explanatory note when a tag appears on the page ([#78](https://github.com/Chofito/astrograph/issues/78)).
+- `explore` now accounts for skipped symbols and preserves file headers when a source block
+  exceeds the remaining token budget, and `node --include-code` stays within `maxTokens` and
+  names the omitted lines when the first source line does not fit
+  ([#79](https://github.com/Chofito/astrograph/issues/79)).
 
 ## 0.2.3 — 2026-12-31
 
