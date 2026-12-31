@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { INDEX_DIR, Project } from "../src/core";
-import { SCHEMA_VERSION } from "../src/core/db";
+import { openDatabase, SCHEMA_VERSION } from "../src/core/db";
 import { estimateTokens, formatFooter } from "../src/format";
 import { type Args, getTool } from "../src/tools";
 
@@ -917,6 +917,46 @@ describe("interrupted and simultaneous syncs", () => {
 				p.close();
 			}
 		});
+	});
+});
+
+describe("opening an index that another process is using", () => {
+	/** Runs `begin` on the index in another process, opens it here, and runs `end` there 300 ms later. */
+	async function openDuring(begin: string, end: string, existing: boolean) {
+		const dir = mkdtempSync(join(tmpdir(), "astrograph-locked-"));
+		try {
+			const path = join(dir, "graph.db");
+			if (existing) openDatabase(path).close();
+			const other = `
+				const db = new (require("bun:sqlite").Database)(process.argv[1], { create: true });
+				db.exec("PRAGMA journal_mode = WAL");
+				db.exec(process.argv[2]);
+				console.log("ready");
+				setTimeout(() => { db.exec(process.argv[3]); db.close(); }, 300);`;
+			const child = Bun.spawn(["bun", "-e", other, path, begin, end], { stdout: "pipe", stderr: "inherit" });
+			await child.stdout.getReader().read();
+			const db = openDatabase(path);
+			try {
+				expect(await child.exited).toBe(0);
+				return db.query<{ key: string; value: string }, []>("SELECT key, value FROM meta ORDER BY key").all();
+			} finally {
+				db.close();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+	const version = { key: "schema_version", value: SCHEMA_VERSION };
+
+	test("waits for its lock", async () => {
+		const begin = "PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE";
+		expect(await openDuring(begin, "COMMIT", true)).toEqual([version]);
+	});
+
+	test("keeps an index that is still being created", async () => {
+		const create = `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+			INSERT INTO meta VALUES ('by', 'other'), ('schema_version', '${SCHEMA_VERSION}'); COMMIT`;
+		expect(await openDuring("BEGIN IMMEDIATE", create, false)).toEqual([{ key: "by", value: "other" }, version]);
 	});
 });
 

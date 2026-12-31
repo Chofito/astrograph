@@ -7,6 +7,10 @@
   sync finishes the work, also on indexes that 0.2.3 left that way. Sessions that sync the same
   project at once no longer fail with `UNIQUE constraint failed`
   ([#95](https://github.com/Chofito/astrograph/issues/95)).
+- Opening an index waits while another process holds its lock or is still creating it. Before,
+  commands or MCP sessions started at the same moment could fail with `database is locked`, or
+  delete the index that another one was creating
+  ([#93](https://github.com/Chofito/astrograph/issues/93)).
 - **Stricter input:** specs, bindings and evidence with a number that would change when read
   (`9007199254740993`, `1e-400`, `0.1000000000000000055`) no longer validate. Before, `spec check`
   could report `pass` for two different numbers. Quote such a number as a string in both the spec
