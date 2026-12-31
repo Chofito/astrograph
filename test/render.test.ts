@@ -245,9 +245,9 @@ describe("spec render — data cannot change the document", () => {
 	// Bun's parser has none of these. GitHub's keeps the text plain only in this form: it reads math,
 	// addresses and emoji after Markdown is parsed, when a backslash or a reference is already gone.
 	test("splits what GitHub would turn into math, links, mentions or emoji", () => {
-		const text = "$x$ a@b.test https://e.test _www.e.test :warning: at 9:30";
+		const text = "$x$ a@b.test https://e.test _www.e.test :warning: :_a: at 9:30";
 		expect(read(renderRules(doc(text, [{ name: "x" }]))).html).toContain(
-			"<p><span>$</span>x<span>$</span> a<span>@</span>b.test https<span>:</span>//e.test _www<span>.</span>e.test <span>:</span>warning: at 9:30</p>",
+			"<p><span>$</span>x<span>$</span> a<span>@</span>b.test https<span>:</span>//e.test _www<span>.</span>e.test <span>:</span>warning: <span>:</span>_a: at 9:30</p>",
 		);
 	});
 
@@ -275,6 +275,14 @@ describe("spec render — data cannot change the document", () => {
 		["\ue000", "U+E000"],
 		["\ud800", "U+D800"],
 		["\u{e0041}", "U+E0041"],
+		["\u00ad", "U+00AD"],
+		["\u034f", "U+034F"],
+		["\u115f", "U+115F"],
+		["\u2060", "U+2060"],
+		["\u2800", "U+2800"],
+		["\u3164", "U+3164"],
+		["\ufe00", "U+FE00"],
+		["\u{e0100}", "U+E0100"],
 	];
 	for (const [char, label] of HIDDEN) {
 		test(`shows ${label} on the rendered page, inside and at the edges`, () => {
@@ -296,6 +304,15 @@ describe("spec render — data cannot change the document", () => {
 		});
 	}
 
+	test("two values that differ in an invisible character never look the same in the comparison", () => {
+		for (const char of ["\ufe0f", "\u{e0100}", "\u00a0", "\u2060", "\u202e"]) {
+			const plain = renderRules(doc("x", [{ name: "x", input: "allow" }]));
+			const hidden = renderRules(doc("x", [{ name: "x", input: `allow${char}` }]));
+			expect(hidden).not.toContain(char);
+			expect(compareRules(hidden, plain)[0]?.spec).toContain("allow\\u");
+		}
+	});
+
 	test("keeps the invisible characters that writing needs", () => {
 		const texts = [
 			"👩\u200d👩\u200d👧 family",
@@ -303,7 +320,6 @@ describe("spec render — data cannot change the document", () => {
 			"❤\ufe0f and ☎\ufe0e",
 			"10\u202f000\u00a0€\u00a0: oui",
 			"会議\u3000室",
-			"Donau\u00adschiff",
 			"\u00a0edge\u00a0",
 		];
 		for (const text of texts) {
@@ -314,8 +330,7 @@ describe("spec render — data cannot change the document", () => {
 			expect(page.rows[0]?.[0]).toBe(text);
 			expect(JSON.parse(page.rows[0]?.[2] ?? "")).toBe(text);
 			expect(page.html).not.toContain("<code>U+");
-			// The source shows them, except variation selectors, which come with common emoji.
-			expect(markdown).not.toMatch(/\u200c|\u200d|\u00a0|\u3000|\u00ad|\u202f/);
+			expect(markdown).not.toMatch(/\u200c|\u200d|\ufe0e|\ufe0f|\u00a0|\u3000|\u202f/);
 		}
 	});
 });

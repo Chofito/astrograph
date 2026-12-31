@@ -4,17 +4,18 @@ import { canonicalJson } from "./validate";
 const COLUMNS = ["Case", "Operation", "Input", "Expected"];
 const TABLE_HEAD = [`| ${COLUMNS.join(" | ")} |`, `| ${COLUMNS.map(() => "---").join(" | ")} |`];
 
+/** Invisible characters that prose needs: spaces other than U+0020, joiners and emoji presentation. */
+const INVISIBLE = /[[\p{Zs}\u200c\u200d\ufe0e\ufe0f]--[ ]]/gv;
+
 /**
- * Characters that hide or reorder text and that prose does not need: controls, line and paragraph
- * separators, bidirectional controls, zero-width spaces, tags, private use and unpaired surrogates.
+ * Other characters that show nothing or reorder text: controls, separators, bidirectional
+ * controls, fillers, tags, private use, unpaired surrogates and what Unicode says to ignore.
  */
-const HIDDEN = /[\p{Cc}\p{Cs}\p{Co}\p{Zl}\p{Zp}\p{Bidi_Control}\u200b\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/gv;
+const HIDDEN =
+	/[[\p{Cc}\p{Cs}\p{Co}\p{Zl}\p{Zp}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}\u2800\ufff9-\ufffb]--[\u200c\u200d\ufe0e\ufe0f]]/gv;
 
-/** Invisible characters that writing needs, such as joiners and no-break spaces. */
-const INVISIBLE = /[[\p{Zs}\p{Default_Ignorable_Code_Point}]--[ \p{Variation_Selector}]]/gv;
-
-/** What GitHub turns into math, mentions, mail addresses, links and emoji, even after a backslash. */
-const GITHUB_SYNTAX = /[$@]|:(?=\/\/|[\w+-]+:)|(?<=www)\./gi;
+/** What GitHub turns into math, mentions, mail addresses, links and emoji. A `_` in it is escaped already. */
+const GITHUB_SYNTAX = /[$@]|:(?=\/\/|[\w+\\-]+:)|(?<=www)\./gi;
 
 /** What would start a list, heading, quote, underline or table delimiter at the beginning of a line. */
 const BLOCK_START = /^(\d+(?=[.)](?:\s|$))|(?=[->=:+]|#+(?:\s|$)))/;
