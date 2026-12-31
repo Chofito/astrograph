@@ -132,6 +132,12 @@ rules:
         expected:
           outcome: stale
           accepted: false
+      - name: a source file was added and not committed
+        input:
+          edit: source-added
+        expected:
+          outcome: stale
+          accepted: false
       - name: a comment was added to the source and committed
         input:
           edit: source-committed
@@ -223,8 +229,8 @@ rules:
   - id: project.linked-index
     title: A symlinked index is refused and its target left untouched
     rationale: |
-      Approved in the scope of #80, for the change shipped with #73: "a symlinked index is refused
-      and its target left untouched". The text of #73 itself does not mention links. The command is
+      Released in 0.2.3 (CHANGELOG.md): "`init`, `sync` and queries refuse an index directory that is,
+      or contains, a symbolic link", "so nothing is written outside `.astrograph/`". The command is
       `init`, which would otherwise write. `targetChanged` compares names and bytes.
     operations:
       - project.open
