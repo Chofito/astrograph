@@ -139,8 +139,9 @@ swapping `.js`→`.ts` and `index.*`), the nearest `tsconfig.json`/`jsconfig.jso
 - **One tool catalog.** A new query is added once in `tools.ts`; it becomes a CLI command and an
   MCP tool.
 - **Reference paths are static.** `trace` follows non-type references and can expand a class
-  through any of its members. A path alone cannot establish runtime order, branch selection
-  or whether a caller used a result.
+  through any of its members. Each hop retains the source line and the member that contributed
+  the reference, if any. A path alone cannot establish runtime order, branch selection or whether
+  a caller used a result.
 - **Output is for agents.** Results include `path:line` and temporary `#id`s for follow-up calls.
   Budgeted renderers use `Out` in `format.ts` to fit lists and line-numbered source into an
   approximate per-answer budget. Other queries such as `trace` use structural limits.

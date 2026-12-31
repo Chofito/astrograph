@@ -3,8 +3,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installAgentGuide, isAstrographGuide } from "../src/cli/install/agent-guide";
+import { runInstallCore } from "../src/cli/install/command-install";
 import { claudeTarget } from "../src/cli/install/targets/claude";
 import { codexTarget } from "../src/cli/install/targets/codex";
+import { INSTRUCTIONS } from "../src/mcp";
+import { TOOLS } from "../src/tools";
 
 const root = mkdtempSync(join(tmpdir(), "astrograph-install-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -30,8 +33,40 @@ describe("agent guide install", () => {
 		writeFileSync(join(dir, "SKILL.md"), OLD_GUIDE);
 		const result = await installAgentGuide({ path: dir, source: "directory" });
 		expect(result.action).toBe("updated");
-		expect(readFileSync(join(dir, "SKILL.md"), "utf8")).not.toContain("(old)");
+		const updated = readFileSync(join(dir, "SKILL.md"), "utf8");
+		expect(updated).not.toContain("(old)");
+		expect(isAstrographGuide(updated)).toBe(true);
 		expect((await installAgentGuide({ path: dir, source: "directory" })).action).toBe("unchanged");
+	});
+
+	test("astrograph install refreshes an older skill even when the MCP entry already exists", async () => {
+		const savedClaudeDir = process.env.CLAUDE_CONFIG_DIR;
+		delete process.env.CLAUDE_CONFIG_DIR;
+		try {
+			const fakeHome = join(root, "refresh-home");
+			const skillDir = join(fakeHome, ".claude", "skills", "astrograph");
+			mkdirSync(skillDir, { recursive: true });
+			writeFileSync(
+				join(fakeHome, ".claude.json"),
+				JSON.stringify({
+					mcpServers: { astrograph: { type: "stdio", command: "astrograph", args: ["serve", "--mcp"] } },
+				}),
+			);
+			writeFileSync(join(skillDir, "SKILL.md"), OLD_GUIDE);
+
+			const res = await runInstallCore(
+				["--target", "claude", "--location", "global", "--yes"],
+				{ cwd: root },
+				fakeHome,
+			);
+			expect(res.exitCode).toBe(0);
+			expect(res.stdout).toContain("agent guide updated");
+			const installed = readFileSync(join(skillDir, "SKILL.md"), "utf8");
+			expect(installed).toContain("## When grep is the right tool");
+		} finally {
+			if (savedClaudeDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+			else process.env.CLAUDE_CONFIG_DIR = savedClaudeDir;
+		}
 	});
 
 	test("never overwrites a file that is not an Astrograph guide", async () => {
@@ -40,6 +75,46 @@ describe("agent guide install", () => {
 		const result = await installAgentGuide({ path: file, source: "file" });
 		expect(result.action).toBe("skipped");
 		expect(readFileSync(file, "utf8")).toBe("# My rules\nAlways use tabs.\n");
+	});
+});
+
+describe("embedded guide and MCP instructions", () => {
+	test("embedded guide lists every MCP tool and explains when grep is the right tool", async () => {
+		const dir = join(root, "guide-check", "skills", "astrograph");
+		await installAgentGuide({ path: dir, source: "directory" });
+		const guide = readFileSync(join(dir, "SKILL.md"), "utf8");
+
+		expect(isAstrographGuide(guide)).toBe(true);
+		for (const tool of TOOLS) {
+			expect(guide).toContain(`astrograph_${tool.name}`);
+		}
+
+		// Structural queries vs literal messages, config keys, and concepts without symbol names
+		expect(guide).toContain("`astrograph_callers`");
+		expect(guide).toContain("`astrograph_impact`");
+		expect(guide).toContain("`astrograph_affected`");
+		expect(guide).toContain("## When grep is the right tool");
+		expect(guide).toContain("error messages");
+		expect(guide).toContain("config and `package.json` keys");
+		expect(guide).toContain("Domain concepts");
+		expect(guide).toContain("switch to grep instead of rephrasing");
+
+		// Missing index guidance belongs in Reading results, not under the grep section
+		const grepSection = guide.split("## When grep is the right tool")[1] ?? "";
+		expect(grepSection).not.toContain("astrograph init");
+		expect(guide).toContain("astrograph init");
+	});
+
+	test("MCP server instructions distinguish structural queries from literal searches concisely", () => {
+		expect(INSTRUCTIONS).toContain("astrograph_callers");
+		expect(INSTRUCTIONS).toContain("astrograph_impact");
+		expect(INSTRUCTIONS).toContain("astrograph_affected");
+		expect(INSTRUCTIONS).toContain("literal text (messages, strings, comments, CSS classes, config keys)");
+		expect(INSTRUCTIONS).toContain(
+			"if astrograph_search or astrograph_context returns nothing relevant, switch to grep",
+		);
+		expect(INSTRUCTIONS).toContain("astrograph init");
+		expect(INSTRUCTIONS).not.toContain("domain concepts that appear only in strings or comments");
 	});
 });
 
