@@ -198,6 +198,8 @@ async function edit(dir: string, what: string) {
 	if (what === "spec") {
 		const path = join(dir, RULES);
 		writeFileSync(path, readFileSync(path, "utf8").replace("expected: true", "expected: false"));
+	} else if (what === "source-added") {
+		write(dir, { "src/added.ts": "export const added = 1;\n" });
 	} else if (what === "source-uncommitted" || what === "source-committed") {
 		appendFileSync(join(dir, "src/app.ts"), "// comment\n");
 		if (what === "source-committed") await commit(dir);
@@ -276,6 +278,7 @@ const observers: Record<string, (input: Input) => Promise<unknown>> = {
 		await edit(dir, what);
 		const { out, code } = await astrograph(dir, "spec", "check", RULES, "--evidence", EVIDENCE);
 		const outcomes = [...out.matchAll(/ \[([\w-]+)\] limit\.r\d/g)].map((m) => m[1]);
+		if (outcomes.length !== 6) throw new Error(`${outcomes.length} of 6 rules reported: ${out}`);
 		return { outcome: [...new Set(outcomes)].sort().join(", "), accepted: code === 0 };
 	},
 
@@ -351,18 +354,23 @@ async function observeAll(): Promise<EvidenceDocument> {
 			),
 		),
 	);
-	const observations = await Promise.all(
-		plan.map(async ({ key, input }): Promise<ObservationRecord> => {
-			const source = "test/shipped-behavior.test.ts";
+	const source = "test/shipped-behavior.test.ts";
+	const observations: ObservationRecord[] = [];
+	const pending = plan.entries();
+	// A few at a time: each example starts several processes, and other test files may be running.
+	const worker = async () => {
+		for (const [i, { key, input }] of pending) {
 			try {
 				const observe = observers[key.operation];
 				if (!observe) throw new Error(`no observer for ${key.operation}`);
-				return { ...key, status: "observed", actual: (await observe(input)) as JsonValue, source };
+				observations[i] = { ...key, status: "observed", actual: (await observe(input)) as JsonValue, source };
 			} catch (error) {
-				return { ...key, status: "error", message: String(error).replaceAll(work, "<tmp>").slice(0, 1000), source };
+				const message = String(error).replaceAll(work, "<tmp>").slice(0, 1000);
+				observations[i] = { ...key, status: "error", message, source };
 			}
-		}),
-	);
+		}
+	};
+	await Promise.all(Array.from({ length: 4 }, worker));
 	if (computeSourceRevision(REPO_ROOT).revision !== sourceRevision) {
 		throw new Error("the source changed during the run, so these observations belong to no revision");
 	}
@@ -373,7 +381,10 @@ let evidence: EvidenceDocument;
 beforeAll(async () => {
 	evidence = await observeAll();
 	const file = process.env.ASTROGRAPH_OBSERVATIONS;
-	if (file) writeFileSync(file, `${JSON.stringify(evidence, null, 2)}\n`);
+	if (file) {
+		mkdirSync(dirname(resolve(file)), { recursive: true });
+		writeFileSync(file, `${JSON.stringify(evidence, null, 2)}\n`);
+	}
 }, 60_000);
 
 /** Every case that is not a pass, over both specs. */
@@ -390,7 +401,7 @@ const failures = (observations: ObservationRecord[]) =>
 	});
 
 test("shipped behavior matches the examples approved in its issues", () => {
-	expect(evidence.observations).toHaveLength(22);
+	expect(evidence.observations).toHaveLength(23);
 	expect(failures(evidence.observations)).toEqual([]);
 });
 
