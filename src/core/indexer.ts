@@ -19,6 +19,8 @@ export interface SyncResult {
 
 export interface SyncOptions {
 	onProgress?: (done: number, total: number) => void;
+	/** Rules of another project, for a copy of its code. Default: the `config.json` of the indexed root. */
+	config?: Config;
 }
 
 const BATCH_SIZE = 100;
