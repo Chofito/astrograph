@@ -97,7 +97,7 @@ export class Project {
 
 	/** Concurrent callers share one in-flight sync. */
 	sync(options: SyncOptions = {}): Promise<SyncResult> {
-		this.syncing ??= syncIndex(this.db, this.root, loadConfig(this.root), options).finally(() => {
+		this.syncing ??= syncIndex(this.db, this.root, options.config ?? loadConfig(this.root), options).finally(() => {
 			this.lastSync = Date.now();
 			this.syncing = undefined;
 		});

@@ -7,6 +7,10 @@
   and headings, the lines that match and a citation of the whole passage. It works without an index
   and writes nothing. Documents that were not read are counted with the reason
   ([#48](https://github.com/Chofito/astrograph/issues/48)).
+- `spec review --base` indexes the baseline with the `exclude` and `maxFileSize` of the project's
+  `.astrograph/config.json`, not with the defaults or a `config.json` committed in the baseline.
+  Before, code that the project excludes was reported as removed
+  ([#109](https://github.com/Chofito/astrograph/issues/109)).
 - `spec review` without an index of the project no longer reports `NO DRIFT DETECTED` and zeros that
   nobody computed. The first line says `CODE NOT CHECKED`, and the `impact` line says to run
   `astrograph init` in the project directory. Bindings that could not be resolved are no longer
