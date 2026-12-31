@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `spec review` without an index of the project no longer reports `NO DRIFT DETECTED` and zeros that
+  nobody computed. The first line says `CODE NOT CHECKED`, and the `impact` line says to run
+  `astrograph init` in the project directory. Bindings that could not be resolved are no longer
+  counted as broken. If only the baseline lacks an index, the first line says
+  `REMOVED CODE NOT CHECKED` ([#104](https://github.com/Chofito/astrograph/issues/104)).
 - `spec review` can review a change that adds a spec. When the baseline does not have it, the report
   starts with `NO APPROVED BASELINE`, the number of new cases and the path it looked for, and shows
   passing observations as `passing on a proposed expectation`. An unknown ref or a missing

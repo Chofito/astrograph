@@ -49,7 +49,13 @@ export interface ChangeReviewInput {
 	depth?: number;
 }
 
-export type BindingReviewStatus = "bound" | "planned" | "missing-binding" | "ambiguous-binding" | "removed-binding";
+export type BindingReviewStatus =
+	| "bound"
+	| "planned"
+	| "missing-binding"
+	| "ambiguous-binding"
+	| "removed-binding"
+	| "unresolved-binding";
 
 export type CaseReviewKind =
 	| "removed-baseline-case"
@@ -165,6 +171,8 @@ export interface ChangeReviewCounts {
 export interface ChangeReviewReport {
 	baselineLabel: string;
 	proposedLabel: string;
+	/** Set when an index is missing: the counts that need it are zero because nobody computed them. */
+	unchecked?: { what: "CODE" | "REMOVED CODE"; why: string; hint: string };
 	/** Set when the baseline has no spec, so nothing in this report is approved. */
 	missingBaseline?: { specFile: string; bindings?: string };
 	baselineSpecRevision?: string;
@@ -575,6 +583,8 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 				} else {
 					bindingStatus = "planned";
 				}
+			} else if (!proposed.graph) {
+				bindingStatus = "unresolved-binding";
 			} else if (propBinding.status === "missing") {
 				bindingStatus = "missing-binding";
 			} else if (propBinding.status === "ambiguous") {
@@ -977,6 +987,7 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 	return {
 		baselineLabel: baseline.label ?? baseline.specFile ?? "baseline",
 		proposedLabel: proposed.label ?? proposed.specFile ?? "proposed",
+		unchecked: findUnchecked(input),
 		missingBaseline: baseline.spec
 			? undefined
 			: {
@@ -1003,6 +1014,29 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 	};
 }
 
+function findUnchecked({ baseline, proposed, changedFiles }: ChangeReviewInput): ChangeReviewReport["unchecked"] {
+	if (!proposed.graph) {
+		return {
+			what: "CODE",
+			why: "no project index",
+			hint: "the project has no index; run `astrograph init` in the project directory",
+		};
+	}
+	if (baseline.graph) return undefined;
+	if (!changedFiles) {
+		return {
+			what: "CODE",
+			why: "no baseline code",
+			hint: "nothing says which code changed; pass --base, --base-dir or --changed",
+		};
+	}
+	return {
+		what: "REMOVED CODE",
+		why: "no baseline index",
+		hint: "the baseline has no index; use --base or run `astrograph init` in the baseline directory",
+	};
+}
+
 function boundedJson(value: JsonValue, maxChars = 180): string {
 	const raw = canonicalJson(value);
 	return raw.length <= maxChars ? raw : `${raw.slice(0, maxChars - 1)}…`;
@@ -1016,11 +1050,28 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 	const c = report.counts;
 	const missing = report.missingBaseline;
 	const warnings = `(${c.driftWarnings} warning${c.driftWarnings === 1 ? "" : "s"})`;
-	const verdict = missing
+	const unchecked = report.unchecked;
+	const notChecked = unchecked && `${unchecked.what} NOT CHECKED (${unchecked.why})`;
+	const found = missing
 		? `NO APPROVED BASELINE, ${c.addedCases} new case${c.addedCases === 1 ? "" : "s"}${report.hasDrift ? ` ${warnings}` : ""}`
 		: report.hasDrift
 			? `DRIFT DETECTED ${warnings}`
-			: "NO DRIFT DETECTED";
+			: undefined;
+	// Without drift, what was not checked goes first: nobody should read "no drift" and stop there.
+	const verdict = notChecked
+		? found
+			? `${found}, ${notChecked}`
+			: `${notChecked}, no drift in what was checked`
+		: (found ?? "NO DRIFT DETECTED");
+	const noCode = unchecked?.what === "CODE";
+	const broken =
+		unchecked?.why === "no project index" ? "broken bindings not computed" : `${c.missingOrBrokenBindings} broken`;
+	const unmapped = noCode
+		? "unmapped entries not computed"
+		: `${c.unmappedEntries} unmapped entry(ies)${unchecked ? " in changed files" : ""}`;
+	const removedSymbols = unchecked
+		? `removed baseline symbols and their callers not computed, ${unchecked.hint}`
+		: `${c.removedBaselineSymbols} removed baseline symbol(s)`;
 
 	const out = new Out(maxTokens).add(`Change review: ${report.baselineLabel} → ${report.proposedLabel} — ${verdict}`);
 	if (missing) {
@@ -1031,9 +1082,11 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 	}
 	out.add(
 		`  spec drift: ${c.changedExpectations} changed · ${c.removedBaselineCases} removed baseline · ${c.addedCases} added · ${c.plannedCases} planned`,
-		`  bindings & scope: ${c.missingOrBrokenBindings} broken · ${c.removedBindings} removed · ${c.unmappedEntries} unmapped entry(ies)`,
+		`  bindings & scope: ${broken} · ${c.removedBindings} removed · ${unmapped}`,
 		`  evidence: ${c.contradictions} contradiction(s) · ${c.staleEvidence} stale · ${c.missingEvidence} missing · ${c.passingCases} passing${missing ? " on proposed expectations" : ""} (proposed suite: ${report.proposedSuiteGreen ? "green" : "not green"})`,
-		`  impact: ${c.unchangedCallers} unchanged caller(s) · ${c.candidateTests} candidate test(s) · ${c.removedBaselineSymbols} removed baseline symbol(s)`,
+		noCode
+			? `  impact: not computed, ${unchecked.hint}`
+			: `  impact: ${c.unchangedCallers} unchanged caller(s) · ${c.candidateTests} candidate test(s) · ${removedSymbols}`,
 	);
 
 	// Collect renderable blocks in priority order (drifted rules first, then unmapped entries, removed symbols, impact & docs).
@@ -1064,7 +1117,7 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 				}
 			} else if (op.bindingStatus === "removed-binding") {
 				lines.push(`    [removed-binding] previously bound to: ${op.removedBaselineTargets.join(", ")}`);
-			} else if (op.bindingStatus === "missing-binding" || op.bindingStatus === "ambiguous-binding") {
+			} else if (op.bindingStatus !== "planned") {
 				for (const entry of op.entries) {
 					if (entry.status !== "bound") {
 						lines.push(`    [${op.bindingStatus}] ${entry.target}${entry.reason ? ` — ${entry.reason}` : ""}`);
@@ -1110,7 +1163,8 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 	}
 
 	if (report.unmappedEntries.length > 0) {
-		const lines = ["", "Declared scope — new unmapped entries (review whether any rule applies):"];
+		const which = unchecked ? "unmapped entries in changed files, new or not" : "new unmapped entries";
+		const lines = ["", `Declared scope — ${which} (review whether any rule applies):`];
 		for (const u of report.unmappedEntries) {
 			lines.push(
 				`  [unmapped-entry] ${u.symbol.path}:${u.symbol.qualifiedName} (${u.symbol.kind}, ${u.symbol.path}:${u.symbol.startLine}; scope: ${u.scopeMatch})`,

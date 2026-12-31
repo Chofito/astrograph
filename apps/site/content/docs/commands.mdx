@@ -118,6 +118,12 @@ Keep the evidence file in `.astrograph/`, where it does not change the source re
 The report is advice for a reviewer, so it exits `0` even when it finds contradictions. Use `spec check`
 as a gate. Changed or removed baseline expectations stay visible even when the proposed tests pass.
 
+Callers, tests, unmapped entries, removed symbols and bindings need an index of the project itself. An
+index in a parent directory is not used. Without one, the first line says `CODE NOT CHECKED` and the
+review covers only the spec and the evidence: run `astrograph init` in the project directory for the
+rest. `--base` indexes the baseline for you. A `--base-dir` without its own index gives
+`REMOVED CODE NOT CHECKED`, because removed symbols and their callers cannot be found.
+
 If the baseline does not have the spec, the report starts with `NO APPROVED BASELINE`, the number of
 new cases and the path it looked for. Every case is then a proposal: `passing on a proposed
 expectation` means that the code does what the new spec says, not that someone approved it. Baseline

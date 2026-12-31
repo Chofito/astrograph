@@ -325,6 +325,11 @@ astrograph spec review specs/rooms.yaml \
 The spec and bindings must be inside the project (`--path`) once symbolic links are followed, unless
 `--base-spec` or `--base-bindings` names the baseline file.
 
+Without an index of the project itself, the first line says `CODE NOT CHECKED`: the review covers only
+the spec and the evidence. Run `astrograph init` in the project directory to add callers, tests,
+bindings and removed symbols. `--base` indexes the baseline for you; a `--base-dir` without an index
+gives `REMOVED CODE NOT CHECKED`.
+
 When the baseline does not have the spec, the first lines say `NO APPROVED BASELINE`, how many cases
 are new and which path was looked for. A passing observation is then shown as `passing on a proposed
 expectation`: it does not mean that anyone approved the case. If the spec was renamed, save the old

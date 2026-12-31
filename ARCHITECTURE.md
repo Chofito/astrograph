@@ -46,6 +46,7 @@ spec is compared as an empty one, and the report says that nothing in it is appr
 that is certainly not there counts as missing: `--base` lists every folder from the repository root
 down with `git ls-tree`, and `--base-dir` lists the folder where the path ends. A link or submodule
 on the way (with `--base`), an unreadable file or a name that differs only in letter case is an error.
+A count that needs a missing index is reported as not computed, never as zero.
 
 `rules` is a catalog tool over the same files (`spec/rules.ts`). It ranks (rule, operation) pairs by
 their worst case outcome and prints summaries. Cases, logs and code are separate views, split into

@@ -567,7 +567,7 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 				? listGitChangedFiles(proposedDir, baseRef)
 				: baseDir
 					? diffDirectoryFiles(baseDir, proposedDir)
-					: [];
+					: undefined;
 
 	const proposedSourceRev = stringValue(parsed.values, "source-rev") ?? computeSourceRevision(proposedDir).revision;
 
