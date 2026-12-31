@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A sync that stops halfway, for example because an agent session is closed, no longer leaves an
+  index that reports missing references as "Nothing in the index references" for good. The next
+  sync finishes the work, also on indexes that 0.2.3 left that way. Sessions that sync the same
+  project at once no longer fail with `UNIQUE constraint failed`
+  ([#95](https://github.com/Chofito/astrograph/issues/95)).
 - Opening an index waits while another process holds its lock or is still creating it. Before,
   commands or MCP sessions started at the same moment could fail with `database is locked`, or
   delete the index that another one was creating
