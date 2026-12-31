@@ -7,6 +7,8 @@
   may target the symbol or another with the same name, `callers` lists it apart with `path:line`
   (`offset` pages on into that list), and `impact` and `node` give the count. They are never added
   to the references or to the `impact` traversal. The index is rebuilt once after upgrading.
+- When the budget is too small for a single entry, a list asks for more `maxTokens` and no longer
+  offers to continue with the same `offset`.
 - A sync that stops halfway, for example because an agent session is closed, no longer leaves an
   index that reports missing references as "Nothing in the index references" for good. The next
   sync finishes the work, also on indexes that 0.2.3 left that way. Sessions that sync the same

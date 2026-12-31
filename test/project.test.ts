@@ -590,7 +590,7 @@ describe("queries", () => {
 
 		// Tiny budget where no entry fits: neither tag nor note appears.
 		const tiny = run("impact", { symbol: "Store.persistOrder", depth: 2, maxTokens: 55 });
-		expect(tiny).toContain("showing 1–0 of 2");
+		expect(tiny).toContain("2 more (none shown)");
 		expect(tiny).not.toContain("[inferred]");
 	});
 
@@ -1306,5 +1306,23 @@ function count_all($x) { return $x->total(); }`,
 		expect(listed(rest).length).toBeLessThan(3);
 		expect(rest).toMatch(/… [12] more possible \(showing 1–[12] of 3\); budget reached/);
 		expect(estimateTokens(rest)).toBeLessThanOrEqual(110);
+	});
+
+	test("an answer never sends the caller back to the same offset", () => {
+		for (const symbol of ["Cart.total", "Cart.save", "Cart.only"]) {
+			for (let maxTokens = 10; maxTokens <= 200; maxTokens += 5) {
+				for (let offset = 0; offset < 4; offset++) {
+					const text = query("callers", { symbol, offset, maxTokens });
+					const next = /continue with offset=(\d+)/.exec(text)?.[1];
+					if (next) expect(Number(next)).toBeGreaterThan(offset);
+				}
+			}
+		}
+	});
+
+	test("an offset past both lists says so", () => {
+		const text = query("callers", { symbol: "Cart.total", offset: 10 });
+		expect(listed(text)).toEqual([]);
+		expect(text).toEndWith("(not counted above):\n… all of them are before offset=10");
 	});
 });

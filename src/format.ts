@@ -96,7 +96,10 @@ function renderList<T>(
 		current = header;
 		shown = i + 1;
 	}
-	if (shown < items.length) {
+	if (shown === page.offset && shown < end) {
+		// Not even one fits, so the same offset would give the same answer.
+		out.add(`… ${items.length - shown} more (none shown); ${hint ?? "budget reached; raise maxTokens"}`);
+	} else if (shown < items.length) {
 		const range = `showing ${page.offset + 1}–${shown} of ${items.length}`;
 		const how =
 			hint ??
@@ -201,7 +204,7 @@ export function formatCallers(
 		? `${ambiguousSubject(s, possible)} and may target this ${s.kind} or another with the same name (not counted above):`
 		: "";
 	// The reference list leaves room for the heading and the note that says where the rest is.
-	const out = new Out(maxTokens, possible.total ? RESERVE + estimateTokens(heading) + 1 + RESERVE : RESERVE);
+	const out = new Out(maxTokens, possible.total ? RESERVE + estimateTokens(heading) + 22 : RESERVE);
 	let shown = 0;
 	if (edges.length === 0) {
 		out.add(
@@ -246,6 +249,10 @@ function listPossible(out: Out, possible: PossibleCallers, references: number, s
 		return;
 	}
 	const start = possibleOffset(references, page);
+	if (start >= possible.total) {
+		out.add(`… all of them are before offset=${page.offset}`);
+		return;
+	}
 	const items = possible.edges.slice(0, page.limit - Math.max(0, references - page.offset));
 	let end = start;
 	for (const e of items) {
@@ -255,8 +262,14 @@ function listPossible(out: Out, possible: PossibleCallers, references: number, s
 	}
 	if (end >= possible.total) return;
 	const range = end > start ? `showing ${start + 1}–${end} of ${possible.total}` : `${possible.total} in total`;
-	const how = end - start < items.length ? "budget reached; raise maxTokens or continue" : "continue";
-	out.add(`… ${possible.total - end} more possible (${range}); ${how} with offset=${references + end}`);
+	const next = `continue with offset=${references + end}`;
+	const cut = end - start < items.length;
+	const how = !cut
+		? next
+		: end > start
+			? `budget reached; raise maxTokens or ${next}`
+			: "budget reached; raise maxTokens";
+	out.add(`… ${possible.total - end} more possible (${range}); ${how}`);
 }
 
 function enclosing(edge: Edge): string {
