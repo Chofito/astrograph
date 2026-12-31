@@ -213,6 +213,69 @@ describe("evidence validation — schema, semantics and bounded payloads", () =>
 	});
 });
 
+describe("evidence checks — values are compared as written (#77)", () => {
+	const specWith = (expected: string) =>
+		`{ "version": 1, "operations": [{ "id": "op.one", "title": "One" }], "rules": [{
+  "id": "rule.one", "title": "One", "rationale": "Values must survive reading.", "operations": ["op.one"],
+  "examples": [{ "name": "case", "input": {}, "expected": ${expected} }] }] }`;
+
+	/** Runs \`spec check\` on one observation recorded at the current spec and source revisions. */
+	async function check(expected: string, actual: string) {
+		const dir = mkdtempSync(join(workRoot, "values-"));
+		writeFiles(dir, { "project/a.ts": "export const a = 1;\n", "spec.yaml": specWith(expected) });
+		const spec = validateSpecFile(join(dir, "spec.yaml"));
+		const specRevision = spec.ok ? computeSpecRevision(spec.document) : "sha256:rejected-spec";
+		const { revision } = computeSourceRevision(join(dir, "project"));
+		writeFiles(dir, {
+			"evidence.json": `{ "version": 1, "specRevision": "${specRevision}", "sourceRevision": "${revision}", "observations": [
+  { "rule": "rule.one", "operation": "op.one", "case": "case", "status": "observed",
+    "actual": ${actual} }] }`,
+		});
+		const res = await runSpec(["check", "spec.yaml", "--evidence", "evidence.json", "--path", "project"], { cwd: dir });
+		return { exitCode: res.exitCode, stdout: Bun.stripANSI(res.stdout), stderr: Bun.stripANSI(res.stderr) };
+	}
+
+	test.each([
+		['{ "__proto__": { "admin": false }, "ok": true }', '{ "__proto__": { "admin": true }, "ok": true }'],
+		['{ "__proto__": 1, "ok": true }', '{ "ok": true }'],
+		['{ "user": [{ "__proto__": null }] }', '{ "user": [{}] }'],
+	])("__proto__ is compared as data: expected %s, actual %s", async (expected, actual) => {
+		const different = await check(expected, actual);
+		expect(different.stdout).toContain("0 pass · 1 mismatch · 0 stale · 0 missing");
+		expect(different.stdout).toContain('"__proto__"');
+		expect(different.exitCode).toBe(1);
+
+		const same = await check(expected, expected);
+		expect(same.stdout).toContain("1 pass · 0 mismatch · 0 stale · 0 missing");
+		expect(same.exitCode).toBe(0);
+	});
+
+	test.each([
+		["9007199254740993", "9007199254740992"],
+		["1e-400", "0"],
+		["0.1000000000000000055", "0.1"],
+	])("number %s is rejected instead of being compared as %s", async (written, read) => {
+		const inSpec = await check(written, read);
+		expect(inSpec.stdout).toBe("");
+		expect(inSpec.stderr).toContain("spec.yaml:3:59");
+		expect(inSpec.stderr).toContain(`number "${written}" would be read as ${read}`);
+		expect(inSpec.stderr).toContain("quote it");
+		expect(inSpec.exitCode).toBe(1);
+
+		const inEvidence = await check(read, written);
+		expect(inEvidence.stdout).toBe("");
+		expect(inEvidence.stderr).toContain("evidence.json:3:15");
+		expect(inEvidence.stderr).toContain(`number "${written}" would be read as ${read}`);
+		expect(inEvidence.exitCode).toBe(1);
+	});
+
+	test("another spelling of the same number still passes", async () => {
+		const res = await check("[1.0, 1e2, -0]", "[1, 100, 0]");
+		expect(res.stdout).toContain("1 pass · 0 mismatch · 0 stale · 0 missing");
+		expect(res.exitCode).toBe(0);
+	});
+});
+
 describe("evidence checks — real end-to-end #20 re-export alias pilot and working-tree revisions", () => {
 	test("passes on current behavior, catches broken resolver, and turns stale on uncommitted edits or spec changes", async () => {
 		const specRes = validateSpecFile(PILOT_SPEC_PATH, "navigation-callers.yaml");
