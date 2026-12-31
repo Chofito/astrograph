@@ -221,6 +221,12 @@ nulls, unquoted ISO dates/timestamps, `.inf`/`.nan`, hex/octal/leading-zero/unde
 numbers). Quote strings explicitly when you mean literal text such as `"14"`, `"yes"` or
 `"2026-12-18"`.
 
+Numbers are compared as 64-bit floats, so a number whose written decimal value would change when
+read is rejected with its `file:line:col`: `9007199254740993` (read as `9007199254740992`), `1e-400`
+(read as `0`) or `0.1000000000000000055` (read as `0.1`). Quote it as a string in both the spec and the
+evidence to compare every digit. Other spellings of the same value (`1.0`, `1e2`, `-0`) are fine, and
+`0.1` is too. This applies to specs, bindings and evidence. `__proto__` is an ordinary key.
+
 **Operation bindings (experimental).** Keep operation-to-entry-point mappings in a separate YAML
 file so refactors never require editing business rules and application code needs no annotations:
 

@@ -1,9 +1,17 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runSpec } from "../src/cli/spec";
-import { canonicalJson, SPEC_SCHEMA, validateSpecSource } from "../src/spec";
+import {
+	canonicalJson,
+	computeSourceRevision,
+	computeSpecRevision,
+	SPEC_SCHEMA,
+	validateBindingsSource,
+	validateSpecFile,
+	validateSpecSource,
+} from "../src/spec";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const VALID_FIXTURE = join(REPO_ROOT, "test/fixtures/spec/rooms-turnover.yaml");
@@ -530,6 +538,106 @@ rules:
 		expect(text).toContain('duplicate key "gapMinutes"');
 	});
 
+	const specWithInput = (input: string) => `version: 1
+operations:
+  - id: rooms.create
+    title: Create
+rules:
+  - id: rooms.turnover
+    title: Turnover
+    rationale: Values must survive reading.
+    operations:
+      - rooms.create
+    examples:
+      - name: value
+        input: ${input}
+        expected: true
+`;
+
+	test("keeps __proto__ as an ordinary key at every depth", () => {
+		const input = '{"__proto__":{"__proto__":[{"__proto__":1}],"admin":true},"ok":true}';
+		const result = validateSpecSource(specWithInput(input), "proto.yaml");
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+		const read = result.document.rules[0]?.examples[0]?.input;
+		expect(canonicalJson(read ?? null)).toBe(input);
+		expect(Object.getPrototypeOf(read)).toBe(Object.prototype);
+	});
+
+	test("rejects __proto__ as an unknown field, and never reads required fields from it", () => {
+		const valid = readFileSync(VALID_FIXTURE, "utf8");
+		const topLevel = validateSpecSource(`__proto__: { admin: true }\n${valid}`, "top.yaml");
+		const nested = validateSpecSource(
+			specWithInput("1").replace("    title: Turnover\n", "    title: Turnover\n    __proto__: 1\n"),
+			"nested.yaml",
+		);
+		const bindings = validateBindingsSource('{ "version": 1, "bindings": [], "__proto__": {} }', "bindings.yaml");
+		const unknown = (location: object, pointer: string) =>
+			expect.objectContaining({
+				stage: "schema",
+				location,
+				pointer,
+				message: expect.stringContaining('unknown property "__proto__"'),
+			});
+		expect(topLevel.diagnostics).toEqual([unknown({ line: 1, col: 1 }, "/__proto__")]);
+		expect(nested.diagnostics).toEqual([unknown({ line: 8, col: 5 }, "/rules/0/__proto__")]);
+		expect(bindings.diagnostics).toEqual([unknown({ line: 1, col: 33 }, "/__proto__")]);
+
+		const inherited = validateSpecSource(`__proto__:\n${valid.replace(/^(?=.)/gm, "  ")}`, "inherited.yaml");
+		expect(inherited.diagnostics.map((d) => d.message)).toContain('missing required property "rules"');
+	});
+
+	test.each([
+		["1.0", 1],
+		["1e2", 100],
+		["-1.50E+3", -1500],
+		["0.1", 0.1],
+		["0.000001", 0.000001],
+		["-0", 0],
+		["0e999999999", 0],
+		["5e-324", 5e-324],
+		["1e23", 1e23],
+		["100000000000000000000000", 1e23],
+		["9007199254740992", 9007199254740992],
+	])("accepts number %s", (written, value) => {
+		const result = validateSpecSource(specWithInput(written), "number.yaml");
+		expect(result.diagnostics).toEqual([]);
+		if (result.ok) expect(result.document.rules[0]?.examples[0]?.input).toBe(value);
+	});
+
+	test.each([
+		["9007199254740993", "9007199254740992"],
+		["-9007199254740993", "-9007199254740992"],
+		["1e-400", "0"],
+		["1e-999999999", "0"],
+		["0.1000000000000000055", "0.1"],
+		["100000000000000000000001", "1.0000000000000001e+23"],
+	])("rejects number %s, which would be read as %s", (written, read) => {
+		const result = validateSpecSource(specWithInput(written), "number.yaml");
+		expect(result.diagnostics).toEqual([
+			{
+				stage: "yaml",
+				file: "number.yaml",
+				location: { line: 13, col: 16 },
+				pointer: "/rules/0/examples/0/input",
+				message: `number "${written}" would be read as ${read}; quote it as a string to keep every digit`,
+			},
+		]);
+	});
+
+	test("spec revisions of existing fixtures are stable", () => {
+		const revision = (name: string) => {
+			const result = validateSpecFile(join(REPO_ROOT, "test/fixtures/spec", name));
+			return result.ok ? computeSpecRevision(result.document) : result.diagnostics;
+		};
+		expect(revision("navigation-callers.yaml")).toBe(
+			"sha256:167a057759195651256683d2b437bd25a2dc3face3c616f1460119d0864701be",
+		);
+		expect(revision("rooms-turnover.yaml")).toBe(
+			"sha256:921d890d05257d643e4f802c3a8f86885ca976f473847319b222ed48cb274d0d",
+		);
+	});
+
 	test("handles CLI usage, missing files, and directory paths cleanly", async () => {
 		const help = await runSpec(["--help"], { cwd: workRoot });
 		expect(help.exitCode).toBe(0);
@@ -674,5 +782,37 @@ rules:
 		expect(res.stderr).toContain('unquoted date/timestamp "2026-12-18"');
 		expect(res.stderr).toContain('unquoted YAML 1.1 boolean "yes"');
 		expect(snapshotDir(emptyDir)).toEqual(before);
+	});
+
+	test("spec check compares __proto__ and rejects an inexact number through compiled binary", () => {
+		const dir = mkdtempSync(join(workRoot, "bin-values-"));
+		mkdirSync(join(dir, "project"));
+		const write = (expected: string, actual: string) => {
+			const spec = `{ "version": 1, "operations": [{ "id": "op.one", "title": "One" }], "rules": [{ "id": "rule.one",
+  "title": "One", "rationale": "Values.", "operations": ["op.one"], "examples": [{ "name": "case", "input": 1,
+    "expected": ${expected} }] }] }`;
+			writeFileSync(join(dir, "spec.yaml"), spec);
+			const parsed = validateSpecSource(spec, "spec.yaml");
+			const specRevision = parsed.ok ? computeSpecRevision(parsed.document) : "sha256:rejected-spec";
+			const sourceRevision = computeSourceRevision(join(dir, "project")).revision;
+			writeFileSync(
+				join(dir, "evidence.json"),
+				`{ "version": 1, "specRevision": "${specRevision}", "sourceRevision": "${sourceRevision}", "observations": [
+  { "rule": "rule.one", "operation": "op.one", "case": "case", "status": "observed", "actual": ${actual} }] }`,
+			);
+		};
+		const check = () =>
+			runCompiled(["spec", "check", "spec.yaml", "--evidence", "evidence.json", "--path", "project"], dir);
+
+		write('{ "__proto__": { "admin": false }, "ok": true }', '{ "__proto__": { "admin": true }, "ok": true }');
+		const proto = check();
+		expect(proto.stdout).toContain("0 pass · 1 mismatch · 0 stale · 0 missing");
+		expect(proto.exitCode).toBe(1);
+
+		write("9007199254740993", "9007199254740992");
+		const number = check();
+		expect(number.stderr).toContain("spec.yaml:3:17");
+		expect(number.stderr).toContain('number "9007199254740993" would be read as 9007199254740992');
+		expect(number.exitCode).toBe(1);
 	});
 });
