@@ -5,8 +5,10 @@ changing the software can find the decision, see where it applies and check whic
 still hold on that revision.
 
 **Today** the local CLI and MCP server answer questions about TypeScript, JavaScript and PHP
-using a graph of declarations and references. [README](README.md) describes what ships.
-The rest of the suite is planned. These are responsibilities within one product.
+using a graph of declarations and references. An experimental spec workflow validates rules, binds
+them to code, checks observations and compares a change with its approved baseline.
+[README](README.md) describes what ships. Documents and Server are planned. These are
+responsibilities within one product.
 
 | Module | Question | Boundary |
 | --- | --- | --- |
@@ -28,7 +30,7 @@ applies to both **creating** and **rescheduling** a booking.
 
 | What we know | What Astrograph should report |
 | --- | --- |
-| The team approves the examples before choosing a framework. | Planned. Render the rule, its reason and the examples as Markdown. |
+| The team approves the examples before choosing a framework. | Validate the rule with no source files. Rendering it as Markdown is still planned. |
 | The graph finds the validator on both paths. | Two candidate implementations. Execution is still unverified. |
 | Creating a booking passes both cases. Rescheduling rejects 14 minutes but still saves the change. | Show the unexpected write on reschedule, even if the validator's unit test passes. |
 | A PR changes the minimum to 20 minutes and updates the tests and docs together. | Show that a booking starting 15 minutes after the previous one would now fail. Ask for a decision on the changed expectation. |
@@ -43,19 +45,16 @@ operation. [Design decisions](DECISIONS.md) explain how these records stay indep
 ## Now
 
 [First verified rule](https://github.com/Chofito/astrograph/milestone/1) is the first
-end-to-end test of the idea. Start with Astrograph itself. Keep the pilot small enough for
-one person to try on a fresh checkout.
+end-to-end test of the idea, on Astrograph itself. A rule can be validated, bound to a symbol,
+checked against observations and compared with its approved baseline. Finish it with:
 
-1. **Write a rule in an empty project.** Validate its shape and examples
-   ([#31](https://github.com/Chofito/astrograph/issues/31)), then render a deterministic
-   Markdown view ([#32](https://github.com/Chofito/astrograph/issues/32)).
-2. **Link one operation without annotations.** In a separate mapping, connect the public
-   `callers` query to `Graph.callers` ([#33](https://github.com/Chofito/astrograph/issues/33)).
-   The graph can then suggest relevant symbols.
-3. **Check the result.** Reuse the [re-export regression](https://github.com/Chofito/astrograph/issues/20).
-   A caller using an alias should resolve to the original declaration. An unrelated declaration
-   with the same name must receive no such caller. Compare observations from a real run with the
-   approved examples ([#34](https://github.com/Chofito/astrograph/issues/34)).
+1. **A view people can review.** Render a rule and its examples as deterministic Markdown
+   ([#32](https://github.com/Chofito/astrograph/issues/32)).
+2. **No invented passes.** Values must reach the comparison exactly as written
+   ([#77](https://github.com/Chofito/astrograph/issues/77)).
+3. **Astrograph checked by its own rules.** Approve examples for behavior that already ships and
+   let the test runner supply the observations
+   ([#80](https://github.com/Chofito/astrograph/issues/80)).
 
 **Exit test.** A reviewer can read the rule without running anything, reproduce a passing case,
 see a deliberately wrong result fail and distinguish missing or stale evidence from a failure.
@@ -75,16 +74,8 @@ separate from generated views and allow a rule to cite its rationale.
 ### Change review
 
 [Change review](https://github.com/Chofito/astrograph/milestone/2) brings the same information
-to both ends of an agent's task.
-
-- **Before editing**, look up rules from an operation or symbol. Show decisions, missing evidence
-  and references first. Expand source and test output on demand
-  ([#37](https://github.com/Chofito/astrograph/issues/37)).
-- **During review**, identify named tests and shared setup
-  ([#35](https://github.com/Chofito/astrograph/issues/35)), find affected callers and candidate tests
-  ([#5](https://github.com/Chofito/astrograph/issues/5)), and compare the change with the approved
-  baseline ([#36](https://github.com/Chofito/astrograph/issues/36)). Keep proposed expectations
-  separate from previously approved ones, even if the whole branch passes.
+to both ends of an agent's task. `rules` answers before editing. `affected` and `spec review`
+answer during review. What remains is to learn whether they change decisions.
 
 **Pilot metric.** For [20 real changes](https://github.com/Chofito/astrograph/issues/38),
 record the review decision before showing the report. Count each change once if a previously
@@ -95,9 +86,9 @@ result to continue, revise or stop the experiment. Keep private examples private
 ## Ongoing
 
 [Graph and context quality](https://github.com/Chofito/astrograph/milestone/3) covers navigation
-and fixes that help reviewers trust the output. Priorities include correct call sites
-([#39](https://github.com/Chofito/astrograph/issues/39)) and visible omissions under a tight
-budget ([#40](https://github.com/Chofito/astrograph/issues/40)).
+and fixes that help reviewers trust the output. Priorities include labeling name-only matches in
+`impact` ([#78](https://github.com/Chofito/astrograph/issues/78)) and visible omissions in `explore`
+([#79](https://github.com/Chofito/astrograph/issues/79)).
 
 - Compare answer correctness, calls and cumulative context cost with and without Astrograph
   ([#3](https://github.com/Chofito/astrograph/issues/3)). Check meaning as well as keyword matches.
