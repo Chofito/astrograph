@@ -118,6 +118,13 @@ Keep the evidence file in `.astrograph/`, where it does not change the source re
 The report is advice for a reviewer, so it exits `0` even when it finds contradictions. Use `spec check`
 as a gate. Changed or removed baseline expectations stay visible even when the proposed tests pass.
 
+If the baseline does not have the spec, the report starts with `NO APPROVED BASELINE`, the number of
+new cases and the path it looked for. Every case is then a proposal: `passing on a proposed
+expectation` means that the code does what the new spec says, not that someone approved it. Baseline
+bindings are still used when they exist. If the spec was renamed, save the old one to a file and pass
+it with `--base-spec`. An unknown ref, a missing directory and a baseline that cannot be read or is
+invalid stop the review with an error.
+
 ## Configuration
 
 `.astrograph/config.json` is optional:

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import type { AffectedResult, Graph, Resolution, SymbolInfo } from "../core";
@@ -28,6 +28,9 @@ export interface RevisionSnapshot {
 	sourceRevision?: string;
 }
 
+/** `spec` is missing when the baseline does not have it; `specFile` then names the path that was looked for. */
+export type BaselineSnapshot = Omit<RevisionSnapshot, "spec"> & { spec?: SpecDocument };
+
 export interface ProposedSnapshot extends RevisionSnapshot {
 	sourceRevision: string;
 	evidence?: EvidenceDocument;
@@ -35,7 +38,7 @@ export interface ProposedSnapshot extends RevisionSnapshot {
 }
 
 export interface ChangeReviewInput {
-	baseline: RevisionSnapshot;
+	baseline: BaselineSnapshot;
 	proposed: ProposedSnapshot;
 	changedFiles?: string[];
 	/** Declared scope file paths or directory prefixes for detecting new unmapped entry points. */
@@ -162,7 +165,9 @@ export interface ChangeReviewCounts {
 export interface ChangeReviewReport {
 	baselineLabel: string;
 	proposedLabel: string;
-	baselineSpecRevision: string;
+	/** Set when the baseline has no spec, so nothing in this report is approved. */
+	missingBaseline?: { specFile: string; bindings?: string };
+	baselineSpecRevision?: string;
 	proposedSpecRevision: string;
 	baselineSourceRevision?: string;
 	proposedSourceRevision: string;
@@ -292,14 +297,15 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 	const changedFiles = [...new Set((input.changedFiles ?? []).map(normalizePath).filter(Boolean))].sort();
 	const changedSet = new Set(changedFiles);
 
-	const baselineSpecRev = computeSpecRevision(baseline.spec);
+	const baselineSpec: SpecDocument = baseline.spec ?? { version: 1, operations: [], rules: [] };
 	const proposedSpecRev = computeSpecRevision(proposed.spec);
 
-	const baseIdx = indexSpecCases(baseline.spec, baseline.specFile, baseline.specSourceMap);
+	const baseIdx = indexSpecCases(baselineSpec, baseline.specFile, baseline.specSourceMap);
 	const propIdx = indexSpecCases(proposed.spec, proposed.specFile, proposed.specSourceMap);
 
 	const baseBindingsRes: BindingsResolution = resolveBindings({
-		spec: baseline.spec,
+		// Bindings can be older than their spec: the proposed operations then say what they bind.
+		spec: baseline.spec ?? proposed.spec,
 		specFile: baseline.specFile,
 		bindings: baseline.bindings,
 		bindingsFile: baseline.bindingsFile,
@@ -489,7 +495,7 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 	// Build rule-and-operation grouped reviews.
 	const allRuleIds: string[] = [];
 	const seenRuleIds = new Set<string>();
-	for (const r of baseline.spec.rules) {
+	for (const r of baselineSpec.rules) {
 		if (!seenRuleIds.has(r.id)) {
 			seenRuleIds.add(r.id);
 			allRuleIds.push(r.id);
@@ -971,7 +977,15 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 	return {
 		baselineLabel: baseline.label ?? baseline.specFile ?? "baseline",
 		proposedLabel: proposed.label ?? proposed.specFile ?? "proposed",
-		baselineSpecRevision: baselineSpecRev,
+		missingBaseline: baseline.spec
+			? undefined
+			: {
+					specFile: baseline.specFile ?? "baseline",
+					bindings: baseline.bindings
+						? `${baseline.bindingsFile ?? "given"}, without a spec`
+						: proposed.bindings && "none, every binding is new",
+				},
+		baselineSpecRevision: baseline.spec && computeSpecRevision(baseline.spec),
 		proposedSpecRevision: proposedSpecRev,
 		baselineSourceRevision: baseline.sourceRevision,
 		proposedSourceRevision: proposed.sourceRevision,
@@ -1000,15 +1014,25 @@ function boundedJson(value: JsonValue, maxChars = 180): string {
  */
 export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000): string {
 	const c = report.counts;
-	const verdict = report.hasDrift
-		? `DRIFT DETECTED (${c.driftWarnings} warning${c.driftWarnings === 1 ? "" : "s"})`
-		: "NO DRIFT DETECTED";
+	const missing = report.missingBaseline;
+	const warnings = `(${c.driftWarnings} warning${c.driftWarnings === 1 ? "" : "s"})`;
+	const verdict = missing
+		? `NO APPROVED BASELINE, ${c.addedCases} new case${c.addedCases === 1 ? "" : "s"}${report.hasDrift ? ` ${warnings}` : ""}`
+		: report.hasDrift
+			? `DRIFT DETECTED ${warnings}`
+			: "NO DRIFT DETECTED";
 
-	const out = new Out(maxTokens).add(
-		`Change review: ${report.baselineLabel} → ${report.proposedLabel} — ${verdict}`,
+	const out = new Out(maxTokens).add(`Change review: ${report.baselineLabel} → ${report.proposedLabel} — ${verdict}`);
+	if (missing) {
+		out.add(
+			`  no spec at ${missing.specFile}: every rule and case below is proposed, none is approved. If the spec is not new, check that path.`,
+		);
+		if (missing.bindings) out.add(`  baseline bindings: ${missing.bindings}`);
+	}
+	out.add(
 		`  spec drift: ${c.changedExpectations} changed · ${c.removedBaselineCases} removed baseline · ${c.addedCases} added · ${c.plannedCases} planned`,
 		`  bindings & scope: ${c.missingOrBrokenBindings} broken · ${c.removedBindings} removed · ${c.unmappedEntries} unmapped entry(ies)`,
-		`  evidence: ${c.contradictions} contradiction(s) · ${c.staleEvidence} stale · ${c.missingEvidence} missing · ${c.passingCases} passing (proposed suite: ${report.proposedSuiteGreen ? "green" : "not green"})`,
+		`  evidence: ${c.contradictions} contradiction(s) · ${c.staleEvidence} stale · ${c.missingEvidence} missing · ${c.passingCases} passing${missing ? " on proposed expectations" : ""} (proposed suite: ${report.proposedSuiteGreen ? "green" : "not green"})`,
 		`  impact: ${c.unchangedCallers} unchanged caller(s) · ${c.candidateTests} candidate test(s) · ${c.removedBaselineSymbols} removed baseline symbol(s)`,
 	);
 
@@ -1021,7 +1045,7 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 		lines.push("");
 		lines.push(`rule ${rule.ruleId} — ${rule.title} [${statusLabel}]`);
 		const sourceRef = rule.proposedSource ?? rule.baselineSource;
-		if (sourceRef) lines.push(`  decision source: ${sourceRef}`);
+		if (sourceRef) lines.push(`  ${missing ? "proposed" : "decision"} source: ${sourceRef}`);
 		const rationaleLine = rule.rationale.trim().split("\n")[0] ?? "";
 		if (rationaleLine) lines.push(`  rationale: ${rationaleLine}`);
 		if (rule.rationaleChanged) {
@@ -1054,7 +1078,7 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 			}
 
 			for (const item of op.cases) {
-				lines.push(...formatCaseReviewLines(item));
+				lines.push(...formatCaseReviewLines(item, missing !== undefined));
 			}
 
 			if (op.unchangedCallers.length > 0) {
@@ -1174,9 +1198,10 @@ function hasAffectedExtras(affected: AffectedResult): boolean {
 	);
 }
 
-function formatCaseReviewLines(item: CaseReview): string[] {
+function formatCaseReviewLines(item: CaseReview, noBaseline: boolean): string[] {
 	const newTag = item.isNewCase ? " (new)" : "";
-	const lines = [`    • [${item.kind}] ${item.caseName}${newTag}`];
+	const kind = noBaseline && item.kind === "passing" ? "passing on a proposed expectation" : item.kind;
+	const lines = [`    • [${kind}] ${item.caseName}${newTag}`];
 
 	if (item.kind === "removed-baseline-case") {
 		if (item.baselineSource) lines.push(`      baseline source:   ${item.baselineSource}`);
@@ -1303,6 +1328,20 @@ export function diffDirectoryFiles(baseDir: string, proposedDir: string): string
 	return changed.sort();
 }
 
+/** The baseline cannot be used: it does not exist, cannot be read, or has something else at that path. */
+export class ReviewBaselineError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "ReviewBaselineError";
+	}
+}
+
+function runGit(cwd: string, args: string[]): string {
+	const res = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+	if (res.exitCode !== 0) throw new ReviewBaselineError(res.stderr.toString("utf8").trim());
+	return res.stdout.toString("utf8");
+}
+
 /**
  * Read-only git helper: lists files changed between `baseRef` and the current working tree (never switches branches).
  * Names are relative to `projectDir`, which may be a subdirectory of the repository; changes outside it are left out.
@@ -1315,7 +1354,7 @@ export function listGitChangedFiles(projectDir: string, baseRef: string): string
 		stderr: "pipe",
 	});
 	if (diff.exitCode !== 0) {
-		throw new Error(`git diff against "${baseRef}" failed: ${diff.stderr.toString("utf8").trim()}`);
+		throw new ReviewBaselineError(`git diff against "${baseRef}" failed: ${diff.stderr.toString("utf8").trim()}`);
 	}
 	const names = diff.stdout.toString("utf8").split("\0");
 
@@ -1328,16 +1367,106 @@ export function listGitChangedFiles(projectDir: string, baseRef: string): string
 	return [...new Set(names)].filter((p) => p && p !== INDEX_DIR && !p.startsWith(`${INDEX_DIR}/`)).sort();
 }
 
-/** Read-only git helper: reads a single file from `baseRef` via `git show` (never touches the working tree). */
-export function readGitFileAtRef(projectDir: string, baseRef: string, relPath: string): string | undefined {
-	const name = relPath.split(sep).join("/");
-	const res = Bun.spawnSync(["git", "show", "--end-of-options", `${baseRef}:./${name}`], {
-		cwd: resolve(projectDir),
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	if (res.exitCode !== 0) return undefined;
-	return res.stdout.toString("utf8");
+const GIT_KINDS: Record<string, string> = {
+	"040000": "a folder",
+	"120000": "a symbolic link",
+	"160000": "a submodule",
+};
+
+/**
+ * Read-only git helper: reads a single file of the project from `baseRef`. `path` is its name from the repository
+ * root. `content` is missing only when the ref is valid and has nothing at that path: every folder is listed from the
+ * root down, so anything that hides the file (a link, a submodule, a damaged object) is an error instead.
+ */
+export function readGitFileAtRef(
+	projectDir: string,
+	baseRef: string,
+	relPath: string,
+): { path: string; content?: string } {
+	const cwd = realpathSync(projectDir);
+	let object = resolveGitCommit(cwd, baseRef);
+	const prefix = runGit(cwd, ["rev-parse", "--show-prefix"]).replace(/\n$/, "");
+	const path = prefix + relPath.split(sep).join("/");
+	const parts = path.split("/");
+	let folder = join(cwd, prefix.replace(/[^/]+/g, ".."));
+	try {
+		for (const [i, part] of parts.entries()) {
+			const entries = new Map<string, string[]>();
+			for (const line of runGit(cwd, ["ls-tree", "-z", "--full-tree", object]).split("\0")) {
+				const tab = line.indexOf("\t");
+				if (tab > 0) entries.set(line.slice(tab + 1), line.slice(0, tab).split(" "));
+			}
+			const name = findName([...entries.keys()], part, folder);
+			if (name === undefined) return { path };
+			const [mode = "", , id = ""] = entries.get(name) ?? [];
+			const wanted = i < parts.length - 1 ? "a folder" : "a file";
+			const kind = GIT_KINDS[mode] ?? "a file";
+			if (kind !== wanted) {
+				throw new ReviewBaselineError(`"${parts.slice(0, i + 1).join("/")}" is ${kind} there, not ${wanted}`);
+			}
+			object = id;
+			folder = join(folder, part);
+		}
+		return { path, content: runGit(cwd, ["cat-file", "blob", object]) };
+	} catch (error) {
+		throw new ReviewBaselineError(`cannot read "${baseRef}:${path}": ${(error as Error).message}`);
+	}
+}
+
+/** The path of a project file in `baseDir`, or undefined when nothing is there. What cannot be read is an error. */
+export function findBaselineFile(projectDir: string, baseDir: string, relPath: string): string | undefined {
+	let path = baseDir;
+	let folder = projectDir;
+	for (const part of relPath.split("/")) {
+		let next = join(path, part);
+		if (!existsSync(next)) {
+			const from = relative(realpathSync(baseDir), realpathSync(path));
+			if (from === ".." || from.startsWith(`..${sep}`)) {
+				throw new ReviewBaselineError(`"${relative(baseDir, path)}" leads outside the baseline directory`);
+			}
+			const name = findName(readdirSync(path), part, folder);
+			if (name === undefined) return undefined;
+			next = join(path, name);
+			statSync(next);
+		}
+		path = next;
+		folder = join(folder, part);
+	}
+	return path;
+}
+
+/**
+ * Finds `name` in a baseline folder. It may be spelled otherwise there, in the other Unicode form or, if the disk that
+ * has the project's `folder` ignores it, in other letter case. Any other difference in case is an error, and so are two
+ * names that the disk takes for one: the caller must not take another file for the baseline, or a renamed one for new.
+ */
+function findName(names: string[], name: string, folder: string): string | undefined {
+	const key = (text: string) => text.normalize("NFC").toLowerCase();
+	const isSame = (other: string) => isSameFile(join(folder, name), join(folder, other));
+	const alike = names.filter((other) => other !== name && key(other) === key(name));
+	const exact = names.includes(name);
+	if (exact && !alike.some(isSame)) return name;
+	const [other] = alike;
+	if (other === undefined) return undefined;
+	if (exact || alike.length > 1) {
+		const all = (exact ? [name, ...alike] : alike).map((n) => `"${n}"`).join(" and ");
+		throw new ReviewBaselineError(`${all} differ only in letter case or accents there, so the right one is not clear`);
+	}
+	if (other.normalize("NFC") === name.normalize("NFC") || isSame(other)) return other;
+	throw new ReviewBaselineError(`the name there is "${other}", not "${name}"`);
+}
+
+function isSameFile(a: string, b: string): boolean {
+	const [x, y] = [a, b].map((path) => statSync(path, { throwIfNoEntry: false }));
+	return x !== undefined && y !== undefined && x.dev === y.dev && x.ino === y.ino;
+}
+
+function resolveGitCommit(cwd: string, ref: string): string {
+	try {
+		return runGit(cwd, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim();
+	} catch (error) {
+		throw new ReviewBaselineError(`invalid git baseline ref "${ref}": ${(error as Error).message}`);
+	}
 }
 
 /**
@@ -1349,15 +1478,7 @@ export function extractGitRefToTemp(
 	baseRef: string,
 ): { dir: string; revision: string; cleanup: () => void } {
 	const root = resolve(projectDir);
-	const revRes = Bun.spawnSync(["git", "rev-parse", "--verify", `${baseRef}^{commit}`], {
-		cwd: root,
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	if (revRes.exitCode !== 0) {
-		throw new Error(`invalid git baseline ref "${baseRef}": ${revRes.stderr.toString("utf8").trim()}`);
-	}
-	const sha = revRes.stdout.toString("utf8").trim();
+	const sha = resolveGitCommit(root, baseRef);
 	const tempDir = mkdtempSync(join(tmpdir(), "astrograph-review-base-"));
 	try {
 		const archive = Bun.spawnSync(["git", "archive", "--format=tar", sha], {
@@ -1366,7 +1487,7 @@ export function extractGitRefToTemp(
 			stderr: "pipe",
 		});
 		if (archive.exitCode !== 0) {
-			throw new Error(`git archive failed for "${baseRef}": ${archive.stderr.toString("utf8").trim()}`);
+			throw new ReviewBaselineError(`git archive failed for "${baseRef}": ${archive.stderr.toString("utf8").trim()}`);
 		}
 		const tar = Bun.spawnSync(["tar", "-xf", "-", "-C", tempDir], {
 			stdin: archive.stdout,
@@ -1374,7 +1495,7 @@ export function extractGitRefToTemp(
 			stderr: "pipe",
 		});
 		if (tar.exitCode !== 0) {
-			throw new Error(`failed to extract baseline archive: ${tar.stderr.toString("utf8").trim()}`);
+			throw new ReviewBaselineError(`failed to extract baseline archive: ${tar.stderr.toString("utf8").trim()}`);
 		}
 		return {
 			dir: tempDir,
