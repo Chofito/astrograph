@@ -1,18 +1,26 @@
 import type { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { INDEX_DIR, loadConfig } from "./config";
 import { openDatabase } from "./db";
 import { Graph } from "./graph";
 import { type SyncOptions, type SyncResult, syncIndex } from "./indexer";
 
-/** Walks up from `start` to the nearest directory holding an index. */
+/** Search the physical checkout only. Never inherit a home or filesystem-root index. */
 export function findProjectRoot(start: string): string | undefined {
-	let dir = resolve(start);
+	if (!existsSync(start)) return undefined;
+	const initial = realpathSync(start);
+	const home = homedir();
+	const boundary = existsSync(home) ? realpathSync(home) : resolve(home);
+	let dir = initial;
 	while (true) {
-		if (existsSync(join(dir, INDEX_DIR))) return dir;
 		const parent = dirname(dir);
-		if (parent === dir) return undefined;
+		if (dir !== initial && (dir === boundary || parent === dir)) return undefined;
+		const index = lstatSync(join(dir, INDEX_DIR), { throwIfNoEntry: false });
+		if (index) return index.isDirectory() ? dir : undefined;
+		// Linked worktrees and submodules use a .git file instead of a directory.
+		if (dir === boundary || parent === dir || lstatSync(join(dir, ".git"), { throwIfNoEntry: false })) return undefined;
 		dir = parent;
 	}
 }

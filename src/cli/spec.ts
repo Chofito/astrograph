@@ -69,7 +69,7 @@ qualified entry symbol. Static links only — never behavioral evidence.
 Options:
   -b, --bindings <file>   Separate YAML bindings file (optional; omit to inspect unbound operations)
   -s, --symbol <ref>      Reverse lookup from a path-qualified symbol (e.g. src/core/graph.ts:Graph.callers)
-  -p, --path <dir>        Project directory (default: nearest indexed parent of cwd)`;
+  -p, --path <dir>        Project directory (default: nearest index within this checkout)`;
 
 const CHECK_USAGE = `Usage: astrograph spec check <spec-file> [options]
 

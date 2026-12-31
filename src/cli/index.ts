@@ -222,7 +222,7 @@ function toolHelp(tool: Tool): string {
 		const value = param.type === "boolean" ? "" : param.enum ? ` <${param.enum.join("|")}>` : ` <${param.type}>`;
 		lines.push(`  --${kebab(key)}${value}`.padEnd(36) + param.description);
 	}
-	lines.push(`${"  --path <dir>".padEnd(36)}Project directory (default: nearest indexed parent of cwd).`);
+	lines.push(`${"  --path <dir>".padEnd(36)}Project directory (default: nearest index within this checkout).`);
 	return lines.join("\n");
 }
 

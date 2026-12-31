@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- CLI and MCP project discovery now stops at Git checkout and worktree boundaries. Queries
+  no longer inherit a home or filesystem-root index. Initialize each checkout separately.
+
 - `context` now shows a signature or reports an omission when a source block exceeds the
   remaining token budget ([#40](https://github.com/Chofito/astrograph/issues/40)).
 - The agent skill and the MCP server instructions now say when grep is the better tool (literal

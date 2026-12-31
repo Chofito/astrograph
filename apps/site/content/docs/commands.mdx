@@ -13,8 +13,9 @@ description: Every CLI command and option.
 
 ## Query
 
-All query commands accept `--path <dir>` (default: the nearest indexed parent of the current
-directory) and re-sync changed files before answering. Options accept `--kebab-case` or
+All query commands accept `--path <dir>` and re-sync changed files before answering.
+Lookup stops at the Git root, including linked worktrees. Subdirectories never inherit
+a home or filesystem-root index. Run `astrograph init` in each checkout. Options accept `--kebab-case` or
 `--camelCase`; boolean options can be negated with `--no-…`.
 
 | Command | Options | What it answers |
