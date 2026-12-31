@@ -14,6 +14,7 @@ import {
 	type CaseOutcome,
 	computeSourceRevision,
 	type EvidenceDocument,
+	type EvidenceEvaluation,
 	evaluateEvidence,
 	type ObservationRecord,
 	validateEvidenceFile,
@@ -74,6 +75,8 @@ interface Pair {
 	/** Most urgent first. */
 	cases: CaseEvaluation[];
 	outcome: PairOutcome;
+	/** Observations of this rule and operation whose case the spec no longer has. */
+	unmatched: ObservationRecord[];
 	/** The queried symbol is only one of several candidates for this operation's binding. */
 	uncertain: boolean;
 }
@@ -136,7 +139,7 @@ export function queryRules(graph: Graph, input: RulesInput): string {
 	if (resolved.kind === "symbol" && !bindings) {
 		throw new RulesQueryError("a symbol target needs bindings: the YAML file that maps operations to symbols");
 	}
-	const { pairs, notes } = selectPairs(graph, spec, bindings, evaluation.cases, resolved);
+	const { pairs, notes } = selectPairs(graph, spec, bindings, evaluation, resolved);
 	if (pairs.length === 0) {
 		return withinBudget(
 			[`No rule in ${specFile.name} is linked to ${resolved.kind} ${resolved.id}.`, ...notes].join("\n"),
@@ -168,13 +171,11 @@ export function queryRules(graph: Graph, input: RulesInput): string {
 	const sameList = from?.view === handle.view && from.item === handle.item;
 	const offset = input.offset ?? (sameList ? (from?.offset ?? 0) : 0);
 
-	const current = pairs.flatMap((p) => p.cases).filter((c) => c.outcome === "pass" || c.outcome === "mismatch").length;
-	const inScope = (o: ObservationRecord) =>
-		pairs.some((p) => p.rule.id === o.rule || p.binding.operation.id === o.operation);
-	const unmatched = evaluation.unmatchedObservations.filter(inScope);
-	if (unmatched.length > 0) {
-		notes.push(`${unmatched.length} observation(s) match no approved case (listed at the end of view=logs).`);
-	}
+	// Whatever is not stale or missing was recorded at this revision, also a skipped or failed run.
+	const current = pairs.flatMap((p) => p.cases).filter((c) => c.outcome !== "stale" && c.outcome !== "missing").length;
+	const unmatched = pairs.reduce((sum, p) => sum + p.unmatched.length, 0);
+	if (unmatched > 0)
+		notes.push(`${unmatched} observation(s) match no approved case; their entries say where to read them.`);
 	const subject = `Rules for ${resolved.kind} ${resolved.id}: ${pairs.length} rule/operation pair(s), ${tally(pairs.map((p) => p.outcome))}`;
 	const revisionLine = `spec ${specFile.name} ${shortRevision(evaluation.specRevision)} · source ${shortRevision(sourceRevision)} · ${evidenceFile ? `evidence ${evidenceFile.name}` : "no evidence file given"}`;
 	const summary = handle.view === "summary";
@@ -198,10 +199,7 @@ export function queryRules(graph: Graph, input: RulesInput): string {
 		handle.view === "cases"
 			? chosen.flatMap(({ pair, n }) => caseRows(pair, n))
 			: handle.view === "logs"
-				? [
-						...chosen.flatMap(({ pair, n }) => logRows(pair, n, evidence)),
-						...(item === undefined ? unmatchedRows(unmatched) : []),
-					]
+				? chosen.flatMap(({ pair, n }) => logRows(pair, n, evidence))
 				: codeRows(graph, chosen);
 	return renderPage(header, rows, offset, handle, input.maxTokens);
 }
@@ -288,7 +286,7 @@ function selectPairs(
 	graph: Graph,
 	spec: SpecDocument,
 	bindings: BindingsDocument | undefined,
-	cases: CaseEvaluation[],
+	evaluation: EvidenceEvaluation,
 	target: { kind: TargetKind; id: string; symbol?: SymbolInfo },
 ): { pairs: Pair[]; notes: string[] } {
 	const rules = target.kind === "rule" ? spec.rules.filter((r) => r.id === target.id) : spec.rules;
@@ -336,22 +334,19 @@ function selectPairs(
 		}
 	}
 
-	const casesByPair = new Map<string, CaseEvaluation[]>();
-	for (const c of cases) {
-		const key = `${c.ruleId}\0${c.operation}`;
-		const list = casesByPair.get(key);
-		if (list) list.push(c);
-		else casesByPair.set(key, [c]);
-	}
+	const key = (rule: string, operation: string) => `${rule}\0${operation}`;
+	const casesByPair = groupBy(evaluation.cases, (c) => key(c.ruleId, c.operation));
+	const unmatchedByPair = groupBy(evaluation.unmatchedObservations, (o) => key(o.rule, o.operation));
 	const pairs: Pair[] = [];
 	for (const rule of rules) {
 		for (const operation of rule.operations) {
 			const hit = selected.get(operation);
 			if (!hit) continue;
-			const own = [...(casesByPair.get(`${rule.id}\0${operation}`) ?? [])].sort(
+			const own = [...(casesByPair.get(key(rule.id, operation)) ?? [])].sort(
 				(a, b) => priority(a.outcome) - priority(b.outcome),
 			);
-			pairs.push({ rule, ...hit, cases: own, outcome: own[0]?.outcome ?? "uncovered" });
+			const unmatched = unmatchedByPair.get(key(rule.id, operation)) ?? [];
+			pairs.push({ rule, ...hit, cases: own, unmatched, outcome: own[0]?.outcome ?? "uncovered" });
 		}
 	}
 	const unsure = (p: Pair) => (p.uncertain || p.binding.status !== "bound" ? 0 : 1);
@@ -363,6 +358,16 @@ function selectPairs(
 			compare(a.binding.operation.id, b.binding.operation.id),
 	);
 	return { pairs, notes };
+}
+
+function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
+	const groups = new Map<string, T[]>();
+	for (const item of items) {
+		const group = groups.get(key(item));
+		if (group) group.push(item);
+		else groups.set(key(item), [item]);
+	}
+	return groups;
 }
 
 const priority = (outcome: PairOutcome) => PRIORITY.indexOf(outcome);
@@ -386,11 +391,12 @@ function rejectOtherRevision(from: Handle, now: Revisions): void {
 
 function summaryRows(pairs: Pair[]): Row[] {
 	return pairs.map((pair, i) => {
-		const { rule, binding, cases, outcome } = pair;
+		const { rule, binding, cases, outcome, unmatched } = pair;
+		const extra = unmatched.length > 0 ? `; ${unmatched.length} unmatched, see item=${i + 1} view=logs` : "";
 		const lines = [
 			`${i + 1}. [${outcome}] ${rule.id} · ${binding.operation.id} — ${clip(rule.title, 100)}`,
 			`   static binding: ${bindingLine(pair)}`,
-			`   observations: ${cases.length === 0 ? "no approved case covers this operation" : tally(cases.map((c) => c.outcome))}`,
+			`   observations: ${cases.length === 0 ? "no approved case covers this operation" : tally(cases.map((c) => c.outcome))}${extra}`,
 			...cases.slice(0, 2).map((c) => `   - ${clip(c.caseName, 80)}: ${caseLine(c)}`),
 		];
 		if (cases.length > 2) lines.push(`   … ${cases.length - 2} more case(s) in view=cases item=${i + 1}`);
@@ -400,10 +406,10 @@ function summaryRows(pairs: Pair[]): Row[] {
 			[
 				title,
 				`   static binding: ${bindingLine(pair)}`,
-				`   observations: ${tally(cases.map((c) => c.outcome)) || "no approved case"}`,
+				`   observations: ${tally(cases.map((c) => c.outcome)) || "no approved case"}${extra}`,
 				`   cut: title, why, ${cases.length} case(s); see ${details}`,
 			].join("\n"),
-			`${title}; static binding ${binding.status}; cut: title, why, ${cases.length} case(s), entry point; see ${details}`,
+			`${title}; static binding ${binding.status}; cut: title, why, ${cases.length} case(s), entry point; see ${details}${extra}`,
 		];
 		return { text: lines.join("\n"), once: `   why (${rule.id}): ${clip(rule.rationale, 140)}`, short, outcome };
 	});
@@ -457,40 +463,37 @@ function caseRows(pair: Pair, n: number): Row[] {
 
 function logRows(pair: Pair, n: number, evidence: EvidenceDocument | undefined): Row[] {
 	const title = pairTitle(pair, n);
-	if (pair.cases.length === 0) return [{ group: title, text: "  no approved case covers this operation" }];
-	return pair.cases.flatMap((c, i) => {
+	const rows: Row[] =
+		pair.cases.length === 0 ? [{ group: title, text: "  no approved case covers this operation" }] : [];
+	pair.cases.forEach((c, i) => {
 		const group = `${title} · case ${i + 1}/${pair.cases.length} [${c.outcome}]`;
 		// The evaluation replaces a stale record's own status and message; the log shows what was recorded.
 		const record = evidence?.observations.find(
 			(o) => o.rule === c.ruleId && o.operation === c.operation && o.case.trim() === c.caseName.trim(),
 		);
-		if (!evidence || !record)
-			return [...textRows(group, "name", c.caseName), { group, text: "  no observation recorded" }];
-		return [
-			...textRows(group, "name", c.caseName),
-			...recordRows(group, record),
-			...textRows(
-				group,
-				"recorded at",
-				`spec ${record.specRevision ?? evidence.specRevision} source ${record.sourceRevision ?? evidence.sourceRevision}`,
-			),
-		];
+		rows.push(...textRows(group, "name", c.caseName));
+		if (evidence && record) rows.push(...recordRows(group, record, evidence));
+		else rows.push({ group, text: "  no observation recorded" });
 	});
+	pair.unmatched.forEach((record, i) => {
+		const group = `${title} · unmatched observation ${i + 1}/${pair.unmatched.length}`;
+		rows.push(...textRows(group, "case", record.case));
+		// No approved case means view=cases cannot show the result, so it goes here.
+		if (record.actual !== undefined) rows.push(...textRows(group, "observed", canonicalJson(record.actual)));
+		if (evidence) rows.push(...recordRows(group, record, evidence));
+	});
+	return rows;
 }
 
-function recordRows(group: string, record: ObservationRecord): Row[] {
+function recordRows(group: string, record: ObservationRecord, evidence: EvidenceDocument): Row[] {
+	const spec = record.specRevision ?? evidence.specRevision;
+	const source = record.sourceRevision ?? evidence.sourceRevision;
 	return [
 		...textRows(group, "status", record.status),
 		...(record.source ? textRows(group, "source", record.source) : []),
 		...(record.message ? textRows(group, "message", record.message) : []),
+		...textRows(group, "recorded at", `spec ${spec} source ${source}`),
 	];
-}
-
-function unmatchedRows(records: ObservationRecord[]): Row[] {
-	return records.flatMap((record, i) => {
-		const group = `unmatched observation ${i + 1}/${records.length}: ${record.rule} · ${record.operation}`;
-		return [...textRows(group, "case", record.case), ...recordRows(group, record)];
-	});
 }
 
 function codeRows(graph: Graph, chosen: { pair: Pair; n: number }[]): Row[] {

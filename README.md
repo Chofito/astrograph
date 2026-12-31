@@ -307,6 +307,8 @@ Expand one entry: same resume plus item=<number> view=cases|logs|code.
 - **Summaries only.** Full inputs and results (`view=cases`), recorded observations (`view=logs`)
   and the bound source (`view=code`) are separate requests. Each can be read to the end by
   following its handles.
+- **Unmatched observations.** An observation of a selected rule and operation whose case is no longer
+  in the spec never counts as a result. Its entry says so, and `item=<n> view=logs` shows it.
 - **Budget.** `--max-tokens` (default `1500`) is a limit on the whole answer, handle included. When
   one entry does not fit, the header and the entry switch to a short form that keeps the status, the
   handle and a list of what was cut. If that is still too long, the query fails and names the budget

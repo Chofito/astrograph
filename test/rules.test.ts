@@ -6,7 +6,15 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { Project } from "../src/core";
 import { estimateTokens } from "../src/format";
-import { computeSourceRevision, computeSpecRevision, type ObservationRecord, type SpecDocument } from "../src/spec";
+import {
+	type CaseOutcome,
+	computeSourceRevision,
+	computeSpecRevision,
+	evaluateEvidence,
+	type ObservationRecord,
+	type SpecDocument,
+	validateEvidenceFile,
+} from "../src/spec";
 import { type Args, getTool } from "../src/tools";
 
 const BIN = resolve(import.meta.dir, "../src/bin.ts");
@@ -191,7 +199,157 @@ describe("rules — summary", () => {
 		expect(entries(text)).toEqual(["uncovered rooms.turnover", "pass rooms.turnover"]);
 		expect(text).toContain("unbound (no entry point mapped)");
 		expect(text).toContain("1 observation(s) match no approved case");
-		expect(await ask(dir, { resume: handleIn(text), view: "logs" })).toContain("case: renamed case");
+		expect(text).toContain("1 unmatched, see item=2 view=logs");
+		expect(await ask(dir, { resume: handleIn(text), item: 2, view: "logs" })).toContain("case: renamed case");
+	});
+});
+
+describe("rules — observations in scope", () => {
+	test("the edit warning counts exactly the observations that evaluateEvidence turns stale", async () => {
+		const fixture = largeFixture(0);
+		const dir = createProject(fixture);
+		const evaluate = () => {
+			const evidence = validateEvidenceFile(join(dir, FILES.evidence));
+			if (!evidence.ok) throw new Error("invalid evidence fixture");
+			return evaluateEvidence({
+				spec: fixture.spec,
+				sourceRevision: computeSourceRevision(dir).revision,
+				evidence: evidence.document,
+			});
+		};
+		const before = evaluate();
+		const text = await ask(dir, { target: "rooms.reschedule", ...FILES });
+		appendFileSync(join(dir, "src/rooms.ts"), "// edit\n");
+		const after = evaluate();
+
+		const turned = new Map<CaseOutcome, number>();
+		before.cases.forEach((c, i) => {
+			if (c.outcome === "stale" || after.cases[i]?.outcome !== "stale") return;
+			turned.set(c.outcome, (turned.get(c.outcome) ?? 0) + 1);
+		});
+		expect([...turned.keys()].sort()).toEqual(["error", "mismatch", "pass", "setup-failed", "skipped"]);
+		const expected = after.counts.stale - before.counts.stale;
+		expect(text).toContain(`Editing source makes ${expected} current observation(s) stale.`);
+
+		// Nothing current is left, so there is nothing to warn about.
+		expect(await ask(dir, { target: "rooms.reschedule", ...FILES })).not.toContain("Editing source makes");
+	});
+
+	/** Two rules share an operation and one rule spans two; every pair has observations of deleted cases. */
+	const scopeFixture = (deleted = 1) => {
+		const spec: SpecDocument = {
+			version: 1,
+			operations: [op("rooms.create"), op("rooms.reschedule")],
+			rules: [rule("rooms.turnover", ["rooms.create", "rooms.reschedule"]), rule("rooms.capacity", ["rooms.create"])],
+		};
+		const pairs = [
+			["rooms.turnover", "rooms.create"],
+			["rooms.turnover", "rooms.reschedule"],
+			["rooms.capacity", "rooms.create"],
+		] as const;
+		const observed = pairs.flatMap(([ruleId, operation]): Observed[] => [
+			{ rule: ruleId, operation, actual: { allowed: false } },
+			...Array.from({ length: deleted }, (_, i) => ({
+				rule: ruleId,
+				operation,
+				case: `deleted ${ruleId} ${operation} #${i}`,
+				actual: { was: i },
+				message: `log of ${ruleId} ${operation} #${i}`,
+			})),
+		]);
+		const bindings = {
+			"rooms.create": "src/rooms.ts:Rooms.create",
+			"rooms.reschedule": "src/rooms.ts:Rooms.reschedule",
+		};
+		return { spec, bindings, observed };
+	};
+	const deletedIn = (text: string) => [...text.matchAll(/case: deleted (\S+ \S+) #\d+/g)].map((m) => m[1]);
+
+	test("unmatched observations belong to the selected rule and operation, not to either one", async () => {
+		const dir = createProject(scopeFixture());
+		const expected: Record<string, string[]> = {
+			"rooms.capacity": ["rooms.capacity rooms.create"],
+			"rooms.turnover": ["rooms.turnover rooms.create", "rooms.turnover rooms.reschedule"],
+			"rooms.create": ["rooms.capacity rooms.create", "rooms.turnover rooms.create"],
+			"Rooms.reschedule": ["rooms.turnover rooms.reschedule"],
+		};
+		for (const [target, pairs] of Object.entries(expected)) {
+			const text = await ask(dir, { target, ...FILES });
+			expect(text).toContain(`${pairs.length} observation(s) match no approved case`);
+			expect(deletedIn(await ask(dir, { resume: handleIn(text), view: "logs", maxTokens: 5000 }))).toEqual(pairs);
+		}
+	});
+
+	test("an observation of a pair nobody selected is not announced", async () => {
+		const fixture = scopeFixture();
+		const own = { rule: "rooms.turnover", operation: "rooms.reschedule" };
+		const observed = fixture.observed.filter((o) => o.rule !== own.rule || o.operation !== own.operation);
+		const dir = createProject({ ...fixture, observed });
+		const text = await ask(dir, { target: "Rooms.reschedule", ...FILES });
+		expect(text).toContain("[missing] rooms.turnover");
+		expect(text).not.toContain("unmatched");
+		expect(text).not.toContain("no approved case");
+	});
+
+	test("the summary points at the item whose logs hold its unmatched observations", async () => {
+		const dir = createProject(scopeFixture());
+		for (const maxTokens of [1500, 170]) {
+			let text = await ask(dir, { target: "rooms.create", ...FILES, maxTokens });
+			const pointed: string[] = [];
+			for (let page = 0; page < 5; page++) {
+				expect(estimateTokens(text)).toBeLessThanOrEqual(maxTokens);
+				for (const [, item] of text.matchAll(/1 unmatched, see item=(\d+) view=logs/g)) {
+					const name = entries(text).length === 1 ? entries(text)[0] : entries(text)[Number(item) - 1];
+					const logs = await ask(dir, { resume: handleIn(text), item: Number(item), view: "logs" });
+					const [pair, ...others] = deletedIn(logs);
+					expect(others).toEqual([]);
+					expect(name).toBe(`pass ${pair?.split(" ")[0]}`);
+					expect(logs).toContain('observed: {"was":0}');
+					pointed.push(String(pair));
+				}
+				if (!/^… \d+ more/m.test(text)) break;
+				text = await ask(dir, { resume: handleIn(text), maxTokens });
+			}
+			expect(pointed).toEqual(["rooms.capacity rooms.create", "rooms.turnover rooms.create"]);
+		}
+	});
+
+	test("many unmatched observations of one item page to the end through its handles", async () => {
+		const dir = createProject(scopeFixture(25));
+		const summary = await ask(dir, { target: "rooms.create", ...FILES });
+		expect(summary).toContain("25 unmatched, see item=2 view=logs");
+		let text = await ask(dir, { resume: handleIn(summary), item: 2, view: "logs", maxTokens: 250 });
+		const seen: string[] = [];
+		let pages = 1;
+		for (; pages < 100; pages++) {
+			expect(estimateTokens(text)).toBeLessThanOrEqual(250);
+			seen.push(...[...text.matchAll(/case: (deleted .*)/g)].map((m) => String(m[1])));
+			if (!/^… \d+ more/m.test(text)) break;
+			text = await ask(dir, { resume: handleIn(text), maxTokens: 250 });
+		}
+		expect(pages).toBeGreaterThan(3);
+		expect(seen).toEqual(Array.from({ length: 25 }, (_, i) => `deleted rooms.turnover rooms.create #${i}`));
+	}, 20_000);
+
+	test("an uncovered pair still shows the observations of its deleted cases", async () => {
+		const fixture = scopeFixture();
+		const [turnover, ...rest] = fixture.spec.rules;
+		const spec: SpecDocument = {
+			...fixture.spec,
+			rules: [
+				{
+					...(turnover as SpecDocument["rules"][number]),
+					examples: [{ name: "x", operation: "rooms.create", input: 1, expected: 1 }],
+				},
+				...rest,
+			],
+		};
+		const dir = createProject({ ...fixture, spec });
+		const text = await ask(dir, { target: "Rooms.reschedule", ...FILES });
+		expect(text).toContain("[uncovered] rooms.turnover");
+		const logs = await ask(dir, { resume: handleIn(text), item: 1, view: "logs" });
+		expect(logs).toContain("case: short gap");
+		expect(deletedIn(logs)).toEqual(["rooms.turnover rooms.reschedule"]);
 	});
 });
 
