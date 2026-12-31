@@ -10,7 +10,7 @@ src/
   mcp.ts              MCP server (stdio)
   tools.ts            the tool catalog shared by CLI and MCP
   format.ts           plain-text rendering of query results, fitted to token budgets
-  spec/               experimental rule specs, bindings, evidence & change review: strict YAML subset, JSON Schema, semantic checks, symbol bindings, observation checks, baseline-vs-proposed review
+  spec/               experimental rule specs, Markdown view, bindings, evidence & change review: strict YAML subset, JSON Schema, semantic checks, symbol bindings, observation checks, baseline-vs-proposed review
   docs/               Markdown and MDX as citable blocks, read on demand; not used by a command yet
     worktree.ts       which documents exist and what they contain now (tracked files only)
     markdown.ts       lines → blocks with kind, line range and heading trail
@@ -28,7 +28,12 @@ src/
 ```
 
 `astrograph spec validate <file>` runs directly on `src/spec/` without opening or creating
-`.astrograph/`. `astrograph spec bindings <spec-file>` resolves an optional separate YAML mapping
+`.astrograph/`. `astrograph spec render <file>` (`spec/markdown.ts`) prints the validated spec as
+Markdown, a function of the parsed document alone. A generated view is recognized by its first line and
+only there: `<!-- astrograph:rules v<layout version> <rule id> <rule id>… -->`. Data is escaped so it
+cannot add a block, a cell or a comment. `--compare` splits both documents by rule, section and case
+to name what differs. The marker survives edits by hand, so it proves origin, not that the view is current.
+`astrograph spec bindings <spec-file>` resolves an optional separate YAML mapping
 from stable operation IDs to path-qualified symbols (`path:qualifiedName`) using strict,
 non-guessing lookup on `Graph` (`resolveStrict`) and supports reverse lookup from an entry point
 to mapped operations and rules without persisting SQLite symbol IDs or touching indexed source.
@@ -187,7 +192,11 @@ An `ambiguous` reference stores a name and no target. `callers` lists, and `impa
 count, those that may reach a symbol: same name, a candidate under the fallback that resolved them
 (a member for a reference with a receiver, a fitting top-level declaration for a bare one) and,
 unlike that fallback, the same language family (PHP or JS/TS). They never enter the reference
-list or a traversal.
+list or a traversal. Queries about many symbols only count them, each call once: `affected` over the
+changed files (leaving out calls made by their symbols or at their top level) and `impact` over a
+class's members (leaving out calls the class makes itself). Each is counted under one symbol whose
+`callers` answer lists it.
+`callees` and `trace` report the ones the starting symbol makes, only when they find nothing.
 
 ## Rules of thumb
 

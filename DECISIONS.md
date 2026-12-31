@@ -93,6 +93,19 @@ which files are shared from one `.gitignore` could expose a private note.
 *Revisit if:* a second format needs a real parser anyway, or search needs whole lists (a citation
 can already cover several blocks).
 
+**2026-12-31 — A rendered view is a literal copy: marked on its first line, compared as a whole.**
+*Why:* the view exists to be reviewed, so text from the spec is escaped and shown as written. Reading
+it as Markdown would let a reason add a heading, a table row or a second marker. A character that hides
+or reorders text is named (`U+202E`), since a character reference would render it back into effect;
+joiners and no-break spaces stay, because emoji and several scripts need them. GitHub makes links, math
+and mentions after parsing Markdown, so a `<span>` splits them where a backslash does not. Keys are sorted and
+no path or revision is printed, so only a change of meaning changes the page. The marker counts only
+on the first line because documentation, ours included, quotes it. It has no digest: a digest could
+not say what changed, and after an edit by hand the page must still be recognized as generated, not
+taken for an authored document. `--compare` renders again and decides. The cost: Markdown in a reason
+shows its backticks, URLs cannot be clicked, and a formatter that realigns the tables makes the view stale.
+*Revisit if:* authors need formatting in reasons, or projects cannot keep formatters off the file.
+
 **2026-12-31 — Local document search reads files on demand and stores no text.**
 *Why:* on 60 questions over 7,444 blocks of public Markdown, plain word search found the answer in
 the first five results for 55% of them, vectors for 70%, and word search for 82% once the caller had
