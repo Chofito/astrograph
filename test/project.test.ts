@@ -17,6 +17,12 @@ ${"    // An item in the parcel.\n".repeat(80)}    return 42;
   }
 }
 export function parcelLabel() { return "${"x".repeat(4096)}"; }`,
+	"src/wide.ts": `export const wideTable = "${"a".repeat(6000)}";
+export const wideSmall = 1;`,
+	"src/z.ts": `export const wideOther = 2;`,
+	"src/long-line.ts": `export function longFirstLine() { const s = "${"b".repeat(6000)}";
+  return s;
+}`,
 	"src/lib/db.ts": `
 		export class Database {
 			query(sql: string) { return sql; }
@@ -611,6 +617,99 @@ describe("budgets", () => {
 		expect(tiny.match(/^## .+$/gm)).toHaveLength(1);
 		expect(tiny).toContain("raise maxTokens");
 		expect(tiny).toContain("… and 2 more");
+	});
+
+	test("explore accounts for every selected symbol and keeps file headers when a line exceeds the budget", () => {
+		const selected = project.graph.explore({ query: "wide", maxFiles: 12 });
+		const pathByName = new Map(selected.flatMap((f) => f.blocks.map((b) => [b.symbol.qualifiedName, f.path])));
+		const total = pathByName.size;
+		expect(total).toBe(3);
+
+		for (const maxTokens of [80, 110, 200, 400, 1500, 2000, 4000]) {
+			const text = run("explore", { query: "wide", maxTokens });
+			const skipMatch = /\n\n(\d+) more matching symbol\(s\) without source[^\n]*\n([\s\S]*)$/.exec(text);
+			const body = skipMatch ? text.slice(0, skipMatch.index) : text;
+
+			// Every shown symbol must appear under its own file's header.
+			const shownNames: string[] = [];
+			let currentFile: string | undefined;
+			let inFence = false;
+			for (const line of body.split("\n")) {
+				if (line.startsWith("```")) {
+					inFence = !inFence;
+					continue;
+				}
+				if (inFence) continue;
+				if (line.startsWith("# ")) {
+					currentFile = line.slice(2);
+					continue;
+				}
+				const sym = /^(?:constant|function|class|method|interface|type|property|enum) (\S+) {2}#\d+$/.exec(line);
+				if (sym?.[1]) {
+					expect(currentFile).toBe(pathByName.get(sym[1]));
+					shownNames.push(sym[1]);
+				}
+			}
+
+			const listedNames: string[] = [];
+			let counted = 0;
+			if (skipMatch) {
+				const tail = skipMatch[2] ?? "";
+				for (const line of tail.split("\n")) {
+					const more = /^ {2}… and (\d+) more$/.exec(line);
+					if (more?.[1]) {
+						counted = Number(more[1]);
+						continue;
+					}
+					const sym = /^ {2}(?:constant|function|class|method|interface|type|property|enum) (\S+) {2}/.exec(line);
+					if (sym?.[1]) listedNames.push(sym[1]);
+				}
+				expect(listedNames.length + counted).toBe(Number(skipMatch[1]));
+			}
+
+			expect(new Set([...shownNames, ...listedNames]).size).toBe(shownNames.length + listedNames.length);
+			expect(shownNames.length + listedNames.length + counted).toBe(total);
+			expect(estimateTokens(text)).toBeLessThanOrEqual(maxTokens);
+
+			if (maxTokens === 400 || maxTokens === 1500) {
+				expect(shownNames).toContain("wideSmall");
+				expect(shownNames).not.toContain("wideTable");
+				expect(listedNames).toContain("wideTable");
+				expect(text).not.toContain("a".repeat(32));
+			}
+			if (maxTokens >= 2000) {
+				expect(shownNames).toHaveLength(total);
+				expect(listedNames).toHaveLength(0);
+				expect(counted).toBe(0);
+				expect(text).toContain("a".repeat(6000));
+			}
+		}
+	});
+
+	test("node --include-code stays within maxTokens and names missing lines when the first line is too long", () => {
+		for (const maxTokens of [200, 400, 1500]) {
+			const single = run("node", { symbol: "wideTable", includeCode: true, maxTokens });
+			expect(estimateTokens(single)).toBeLessThanOrEqual(maxTokens);
+			expect(single).toContain("… lines 1-1 not shown (budget); read them directly or raise maxTokens");
+			expect(single).not.toContain("a".repeat(200));
+
+			const multi = run("node", { symbol: "longFirstLine", includeCode: true, maxTokens });
+			expect(estimateTokens(multi)).toBeLessThanOrEqual(maxTokens);
+			expect(multi).toContain("… lines 1-3 not shown (budget); read them directly or raise maxTokens");
+			expect(multi).not.toContain("b".repeat(200));
+		}
+
+		for (const maxTokens of [2000, 4000]) {
+			const single = run("node", { symbol: "wideTable", includeCode: true, maxTokens });
+			expect(estimateTokens(single)).toBeLessThanOrEqual(maxTokens);
+			expect(single).toContain("a".repeat(6000));
+			expect(single).not.toContain("not shown (budget)");
+
+			const multi = run("node", { symbol: "longFirstLine", includeCode: true, maxTokens });
+			expect(estimateTokens(multi)).toBeLessThanOrEqual(maxTokens);
+			expect(multi).toContain("b".repeat(6000));
+			expect(multi).not.toContain("not shown (budget)");
+		}
 	});
 
 	test("lists say what was cut and how to continue", () => {
