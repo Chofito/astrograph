@@ -71,8 +71,9 @@ revision it describes, the MCP server syncs before every `rules` call.
    - *references*: `call`, `new`, `extends`, `implements`, `render` (JSX), each with the called
      name, a receiver (`this`, `$this->repo`, an identifier, or `?` when it is an expression), and
      optional type hints computed in the file (see below). JS/TS adds the *root*: the identifier the
-     expression starts from (`z` in `z.string().min()`, `f` for a call on a local `x = f()`), empty
-     when a parameter or local hides that name and after a cast. JS/TS also records `type` (a name
+     expression starts from (`z` in `z.string().min()`, `f` for a call on a local `x = f()`, `"pkg"`
+     for names from a local `require("pkg")`), empty when a parameter or any other local hides that
+     name and after a cast. JS/TS also records `type` (a name
      in a type position: annotations, generics, interface and type alias bodies) and `use` (a name
      read as a value: a callback argument, `X.y`, `{ X }`), only for names bound in the file
      (imports and top-level declarations) so their volume stays bounded. `callees` and `trace` skip `type`.
@@ -138,7 +139,9 @@ Rules, in order:
   A local namespace stays local even when its default export comes from a package.
   The fallback goes first because a package call can return a project object
   (`container.resolve(UserService).save()`). `require`, `module` and `exports` are not such roots:
-  they lead back to project files. A name hidden by a parameter or local is never a package or global.
+  they lead back to project files. A name hidden by a parameter or local is never a package or
+  global, and is matched like any untyped value whatever it is called; the exception is a local
+  `require` of a bare specifier that matches no indexed file or `paths` alias, which counts as a package.
 
 JS/TS specifiers resolve against the set of indexed files only: relative paths (with extension
 swapping `.js`→`.ts` and `index.*`), the nearest `tsconfig.json`/`jsconfig.json` `paths` and

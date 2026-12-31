@@ -71,6 +71,35 @@ export function parcelLabel() { return "${"x".repeat(4096)}"; }`,
 		import * as yup from "yup";
 		export { z } from "zod";
 		export { yup };`,
+	"src/requires.ts": `
+		import React, { View } from "react";
+		import { UserService } from "./services";
+		export function reqChain() { jest.mock("x", () => { const React = require("react"); return React.forwardRef(1).vanish(); }); }
+		export function reqPlain() { const React = require("react"); React.vanish(); }
+		export function reqUnimported() { const lib = require("lib"); lib.vanish(); lib.a().vanish(); }
+		export function reqScoped() { const lib = require("@scope/lib/sub"); lib.a().vanish(); }
+		export function reqBuiltin() { const fs = require("node:fs"); fs.a().vanish(); }
+		export function reqDestructured() { const { View, Text: T } = require("react-native"); View.a().vanish(); T.vanish(); }
+		export function reqBare() { const { vanish } = require("lib"); vanish(); }
+		export function reqFactory() { const make = require("lib"); const x = make(); x.vanish(); }
+		export function reqDi() { const { container } = require("lib"); container.resolve(UserService).saveUser(); }
+
+		export function reqRelative() { const React = require("./services"); React.a().vanish(); React.vanish(); }
+		export function reqTsAlias() { const React = require("@lib/db"); React.a().vanish(); React.vanish(); }
+		export function reqAliasMiss() { const React = require("@lib/generated"); React.a().vanish(); React.vanish(); }
+		export function reqBundlerAlias() { const a = require("@/db"); a.vanish(); const b = require("~/db"); b.vanish(); const c = require("#db"); c.vanish(); }
+		export function reqDynamic(name: string) { const React = require(name); React.a().vanish(); }
+		export function reqParam(require: Unknown) { const React = require("react"); React.a().vanish(); React.vanish(); }
+		export function reqOuterLocal() { const require = loader(); return () => { const React = require("react"); React.a().vanish(); }; }
+		export function reqRebound() { const React = require("react"); return (React: Unknown) => React.a().vanish(); }`,
+	"src/create-require.ts": `
+		import { createRequire } from "node:module";
+		const require = createRequire(import.meta.url);
+		export function reqCreated() { const React = require("react"); React.a().vanish(); }`,
+	"src/module-names.ts": `
+		export class Socket { hangUp() {} }
+		export async function namedModule() { const module = await startUp(); module.hangUp(); }
+		export async function namedOther() { const mod = await startUp(); mod.hangUp(); }`,
 	"src/mixed.ts": `
 		import { z } from "zod";
 		export default z;
@@ -329,10 +358,16 @@ describe("JS/TS resolution", () => {
 	const outcome = (fn: string, ...names: string[]) => {
 		const symbol = project.graph.lookup(fn).symbol;
 		if (!symbol) throw new Error(`no symbol ${fn}`);
-		return project.graph
-			.callees(symbol, { includeExternal: true })
-			.filter((e) => names.includes(e.name))
-			.map((e) => `${e.resolution}${e.symbol ? ` ${e.symbol.qualifiedName}` : ""}`);
+		// Per reference: `callees` merges the calls of one symbol to the same name.
+		const rows = project.db
+			.query<{ name: string; resolution: string; target: string | null }, [number]>(
+				`SELECT r.name, r.resolution, t.qualified_name AS target FROM refs r
+				 LEFT JOIN symbols t ON t.id = r.target_id WHERE r.from_id = ? ORDER BY r.id`,
+			)
+			.all(symbol.id);
+		return rows
+			.filter((r) => names.includes(r.name))
+			.map((r) => (r.target ? `${r.resolution} ${r.target}` : r.resolution));
 	};
 
 	test.each([
@@ -347,8 +382,16 @@ describe("JS/TS resolution", () => {
 		["barrelNamespaceChain", "min"],
 		["siblingBlock", "toFixed"],
 		["typeOnlyParam", "toFixed"],
+		["reqChain", "vanish"],
+		["reqPlain", "vanish"],
+		["reqUnimported", "vanish"],
+		["reqScoped", "vanish"],
+		["reqBuiltin", "vanish"],
+		["reqDestructured", "vanish"],
+		["reqBare", "vanish"],
+		["reqFactory", "vanish"],
 	])("a package or global root is external: %s", (fn, name) => {
-		expect(outcome(fn, name)).toEqual(["external"]);
+		expect(new Set(outcome(fn, name))).toEqual(new Set(["external"]));
 	});
 
 	test.each([
@@ -362,6 +405,7 @@ describe("JS/TS resolution", () => {
 		["castChain", "applySettings", "inferred Config.applySettings"],
 		["typedParam", "runStep", "inferred Workflow.runStep"],
 		["typedParam", "getStage", "exact Workflow.getStage"],
+		["reqDi", "saveUser", "inferred UserService.saveUser"],
 	])("a package call that may return a project object keeps its edge: %s.%s", (fn, name, expected) => {
 		expect(outcome(fn, name)).toEqual([expected]);
 	});
@@ -375,6 +419,15 @@ describe("JS/TS resolution", () => {
 		"requireLocal",
 		"requireValue",
 		"commonJsExports",
+		"reqRelative",
+		"reqTsAlias",
+		"reqAliasMiss",
+		"reqBundlerAlias",
+		"reqDynamic",
+		"reqParam",
+		"reqOuterLocal",
+		"reqRebound",
+		"reqCreated",
 		"shadowedChain",
 		"shadowedPlain",
 		"shadowedDotted",
@@ -391,6 +444,11 @@ describe("JS/TS resolution", () => {
 		"shadowedTopLevel",
 	])("a cast, require, local or unknown root is not called external: %s", (fn) => {
 		expect(new Set(outcome(fn, "vanish"))).toEqual(new Set(["unresolved"]));
+	});
+
+	test("an untyped local is matched by method name whatever it is called", () => {
+		expect(outcome("namedOther", "hangUp")).toEqual(["inferred Socket.hangUp"]);
+		expect(outcome("namedModule", "hangUp")).toEqual(outcome("namedOther", "hangUp"));
 	});
 
 	test("a bare call to a parameter named like a global is not the global", () => {

@@ -28,7 +28,7 @@ interface Scope {
 
 /**
  * Names bound inside a function or block, plus destructured file-level names (which are not symbols).
- * The value is `f` for `x = f()`, else null.
+ * The value is `f` for `x = f()`, `"pkg"` (quoted) for `x = require("pkg")`, else null.
  */
 interface Bindings {
 	parent: Bindings | null;
@@ -80,6 +80,12 @@ const FUNCTION_SCOPES = new Set([
 	"function_type",
 	"constructor_type",
 ]);
+/**
+ * Nodes whose identifier and pattern children are names they bind: JS parameters, `x => …`,
+ * `function x() {}` as a value, `catch (x)`. An arrow's body can match too: at worst, a default value
+ * that uses the same name is left `unresolved`.
+ */
+const BINDING_PARENTS = new Set(["formal_parameters", "arrow_function", "function_expression", "catch_clause"]);
 const BLOCK_SCOPES = new Set(["statement_block", "for_statement", "for_in_statement", "catch_clause", "switch_body"]);
 const MAX_DEPTH = 1500;
 
@@ -573,7 +579,7 @@ export function extractTypeScript(tree: Tree): Extraction {
 		return true;
 	};
 
-	const visit = (node: Node, scope: Scope, depth: number, parentType?: string): void => {
+	const visit = (node: Node, scope: Scope, depth: number, parentType = ""): void => {
 		if (depth > MAX_DEPTH) return;
 		const nodeType = node.type;
 		switch (nodeType) {
@@ -607,7 +613,14 @@ export function extractTypeScript(tree: Tree): Extraction {
 				if (binding?.type === "identifier" && type) scope.types.set(binding.text, type);
 				if (binding && nodeType === "variable_declarator") {
 					const target = parentType === "variable_declaration" ? functionBindings(bindings) : bindings;
-					bindPattern(binding, target, type?.startsWith("()") ? type.slice(2) : null);
+					const required = type === "()require" ? requiredPackage(node.childForFieldName("value")) : undefined;
+					bindPattern(
+						binding,
+						target,
+						required ?? (binding.type === "identifier" && type?.startsWith("()") ? type.slice(2) : null),
+					);
+				} else if (binding) {
+					bindPattern(binding, bindings);
 				}
 				break;
 			}
@@ -617,6 +630,7 @@ export function extractTypeScript(tree: Tree): Extraction {
 				return;
 			case "identifier":
 			case "shorthand_property_identifier":
+				if (BINDING_PARENTS.has(parentType)) bindPattern(node, bindings);
 				uses.push({ kind: "use", node, owner: scope.owner });
 				return;
 			case "jsx_opening_element":
@@ -631,6 +645,7 @@ export function extractTypeScript(tree: Tree): Extraction {
 					visitDeclaration(node, scope, false, node);
 					return;
 				}
+				if (BINDING_PARENTS.has(parentType)) bindPattern(node, bindings);
 				if (VALUE_DECLARATIONS.has(nodeType)) {
 					const name = node.childForFieldName("name");
 					if (name) bind(bindings, name.text);
@@ -654,23 +669,11 @@ export function extractTypeScript(tree: Tree): Extraction {
 	return out;
 }
 
-/** The bindings in force for a node's children: a new level for functions (with their parameters) and blocks. */
+/** The bindings in force for a node's children: a new level for functions and blocks. Parameters are bound as the walk meets them. */
 function openBindings(node: Node, type: string, outer: Bindings): Bindings {
 	const isFunction = FUNCTION_SCOPES.has(type);
 	if (!isFunction && !BLOCK_SCOPES.has(type)) return outer;
 	const inner: Bindings = { parent: outer, isFunction };
-	if (isFunction) {
-		const own = type === "function_expression" ? node.childForFieldName("name") : null;
-		if (own) bind(inner, own.text);
-		const params = node.childForFieldName("parameters");
-		for (let i = 0; i < (params?.namedChildCount ?? 0); i++) {
-			const param = params?.namedChild(i);
-			if (param) bindPattern(param.childForFieldName("pattern") ?? param, inner);
-		}
-	}
-	// `x => …` and `catch (x)`.
-	const single = isFunction || type === "catch_clause" ? node.childForFieldName("parameter") : null;
-	if (single) bindPattern(single, inner);
 	if (type === "for_in_statement") {
 		const kind = node.childForFieldName("kind")?.text;
 		const left = node.childForFieldName("left");
@@ -691,7 +694,7 @@ function functionBindings(bindings: Bindings): Bindings {
 	return current;
 }
 
-/** Binds every name a pattern declares: `x`, `{ a, b: c = 1, ...rest }`, `[a, b]`. `value` is only for a plain `x`. */
+/** Binds every name a pattern declares: `x`, `{ a, b: c = 1, ...rest }`, `[a, b]`. */
 function bindPattern(pattern: Node, bindings: Bindings, value: string | null = null) {
 	switch (pattern.type) {
 		case "identifier":
@@ -700,13 +703,13 @@ function bindPattern(pattern: Node, bindings: Bindings, value: string | null = n
 			return;
 		case "pair_pattern": {
 			const target = pattern.childForFieldName("value");
-			if (target) bindPattern(target, bindings);
+			if (target) bindPattern(target, bindings, value);
 			return;
 		}
 		case "assignment_pattern":
 		case "object_assignment_pattern": {
 			const target = pattern.childForFieldName("left");
-			if (target) bindPattern(target, bindings);
+			if (target) bindPattern(target, bindings, value);
 			return;
 		}
 		case "object_pattern":
@@ -714,14 +717,25 @@ function bindPattern(pattern: Node, bindings: Bindings, value: string | null = n
 		case "rest_pattern":
 			for (let i = 0; i < pattern.namedChildCount; i++) {
 				const child = pattern.namedChild(i);
-				if (child) bindPattern(child, bindings);
+				if (child) bindPattern(child, bindings, value);
 			}
 	}
 }
 
+/** `"pkg"`, quotes included, for `require("pkg")`; undefined for paths, bundler aliases (`@/x`, `~/x`, `#x`) and expressions. */
+function requiredPackage(value: Node | null): string | undefined {
+	const source = value ? requireSource(value) : undefined;
+	return source !== undefined && /^(@[\w.-]+\/)?\w/.test(source) ? `"${source}"` : undefined;
+}
+
+function isBound(name: string, from: Bindings): boolean {
+	for (let scope: Bindings | null = from; scope; scope = scope.parent) if (scope.names?.has(name)) return true;
+	return false;
+}
+
 /**
  * The file-level name or global a reference starts from, or null when a parameter or local hides it.
- * A call on a local `x = f()` starts from `f`.
+ * A call on a local `x = f()` starts from `f`; names from a local `require("pkg")` start from `"pkg"`.
  */
 function freeRoot(ref: ExtractedRef, from: Bindings): string | null {
 	let root = ref.root ?? null;
@@ -732,6 +746,7 @@ function freeRoot(ref: ExtractedRef, from: Bindings): string | null {
 			scope = scope.parent;
 			continue;
 		}
+		if (value?.startsWith('"')) return isBound("require", scope) ? null : value;
 		if (followed || value === null || value === root || ref.receiver !== root) return null;
 		root = value;
 		followed = true;
