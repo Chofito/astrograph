@@ -2,7 +2,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, type CallToolResult, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import pkg from "../package.json";
-import { NotIndexedError, Project } from "./core";
+import { findProjectRoot, NotIndexedError, Project } from "./core";
 import { formatFooter } from "./format";
 import { type Args, TOOLS, type Tool } from "./tools";
 
@@ -26,10 +26,12 @@ export async function serveMcp(cwd: string): Promise<void> {
 
 	const projectFor = (path: string | undefined): Project => {
 		const start = path ?? cwd;
-		const cached = projects.get(start);
+		const root = findProjectRoot(start);
+		if (!root) throw new NotIndexedError(start);
+		const cached = projects.get(root);
 		if (cached) return cached;
-		const project = Project.find(start);
-		projects.set(start, project);
+		const project = Project.open(root);
+		projects.set(root, project);
 		return project;
 	};
 

@@ -1,20 +1,46 @@
 import type { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { INDEX_DIR, loadConfig } from "./config";
 import { openDatabase } from "./db";
 import { Graph } from "./graph";
 import { type SyncOptions, type SyncResult, syncIndex } from "./indexer";
 
-/** Walks up from `start` to the nearest directory holding an index. */
+/** Search the physical checkout only. Never inherit a home or filesystem-root index. */
 export function findProjectRoot(start: string): string | undefined {
-	let dir = resolve(start);
+	if (!existsSync(start)) return undefined;
+	const physical = realpathSync(start);
+	const initial = statSync(physical).isDirectory() ? physical : dirname(physical);
+	const home = homedir();
+	const boundary = existsSync(home) ? realpathSync(home) : resolve(home);
+	let dir = initial;
 	while (true) {
-		if (existsSync(join(dir, INDEX_DIR))) return dir;
 		const parent = dirname(dir);
-		if (parent === dir) return undefined;
+		if (dir !== initial && (dir === boundary || parent === dir)) return undefined;
+		const index = lstatSync(join(dir, INDEX_DIR), { throwIfNoEntry: false });
+		if (index) return index.isDirectory() ? dir : undefined;
+		// Linked worktrees and submodules use a .git file instead of a directory.
+		if (dir === boundary || parent === dir || lstatSync(join(dir, ".git"), { throwIfNoEntry: false })) return undefined;
 		dir = parent;
 	}
+}
+
+/**
+ * The index directory of `root`. A repository can ship links that would send index writes
+ * outside `.astrograph/`, so both the directory and the files written in it must be real.
+ */
+function indexDir(root: string): string {
+	const dir = join(resolve(root), INDEX_DIR);
+	const stat = lstatSync(dir, { throwIfNoEntry: false });
+	const link = stat?.isSymbolicLink()
+		? dir
+		: stat?.isDirectory() &&
+			readdirSync(dir, { withFileTypes: true })
+				.filter((entry) => entry.isSymbolicLink() && entry.name !== "config.json")
+				.map((entry) => join(dir, entry.name))[0];
+	if (link) throw new NotIndexedError(root, `${link} is a symbolic link; remove it and run \`astrograph init\``);
+	return dir;
 }
 
 export class Project {
@@ -32,7 +58,7 @@ export class Project {
 	/** Opens the index at `root`, creating `.astrograph/` when `create` is set. */
 	static open(root: string, opts: { create?: boolean } = {}): Project {
 		const abs = resolve(root);
-		const dir = join(abs, INDEX_DIR);
+		const dir = indexDir(abs);
 		if (!existsSync(dir)) {
 			if (!opts.create) throw new NotIndexedError(abs);
 			mkdirSync(dir, { recursive: true });
@@ -67,7 +93,7 @@ export class Project {
 
 	/** Deletes the database but keeps `.astrograph/config.json`. */
 	static resetDatabase(root: string): void {
-		const db = join(resolve(root), INDEX_DIR, "graph.db");
+		const db = join(indexDir(root), "graph.db");
 		for (const suffix of ["", "-wal", "-shm"]) rmSync(db + suffix, { force: true });
 	}
 
@@ -81,7 +107,10 @@ export class Project {
 }
 
 export class NotIndexedError extends Error {
-	constructor(readonly path: string) {
-		super(`no ${INDEX_DIR}/ index found at or above ${path}; run \`astrograph init\` first`);
+	constructor(
+		readonly path: string,
+		message = `no ${INDEX_DIR}/ index found at or above ${path}; run \`astrograph init\` first`,
+	) {
+		super(message);
 	}
 }

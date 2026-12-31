@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { findProjectRoot, Project, type SymbolInfo } from "../core";
 import {
@@ -69,7 +69,7 @@ qualified entry symbol. Static links only — never behavioral evidence.
 Options:
   -b, --bindings <file>   Separate YAML bindings file (optional; omit to inspect unbound operations)
   -s, --symbol <ref>      Reverse lookup from a path-qualified symbol (e.g. src/core/graph.ts:Graph.callers)
-  -p, --path <dir>        Project directory (default: nearest indexed parent of cwd)`;
+  -p, --path <dir>        Project directory (default: nearest index within this checkout)`;
 
 const CHECK_USAGE = `Usage: astrograph spec check <spec-file> [options]
 
@@ -462,7 +462,7 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 		} else if (baseDir) {
 			baselineSourceRev = computeSourceRevision(baseDir).revision;
 			const baseRoot = findProjectRoot(baseDir);
-			if (baseRoot && resolve(baseRoot) === resolve(baseDir)) {
+			if (baseRoot && baseRoot === realpathSync(baseDir)) {
 				baseProject = Project.open(baseRoot);
 				await baseProject.sync();
 			}
