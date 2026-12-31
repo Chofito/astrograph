@@ -46,7 +46,7 @@ astrograph callers CartService.addItem
 astrograph callees CheckoutController
 astrograph impact "App\Models\Order::total"       # transitive dependents, before you edit
 astrograph affected src/checkout/cart.ts src/lib/format.ts # dependents, candidate tests, shared setup & fallbacks
-astrograph trace CheckoutPage PaymentGateway.charge
+astrograph trace CheckoutPage PaymentGateway.charge # static path with each reference location
 astrograph outline src/checkout/cart.ts          # signatures + line ranges, no bodies
 astrograph node OrderRepository --include-code
 astrograph explore cart coupon discount           # source blocks grouped by file
@@ -92,8 +92,9 @@ For a small first response, call `astrograph_context` with `includeCode: false` 
 - **`maxTokens`** sets an approximate per-answer budget on tools that expose it. The defaults
   include 1.5k for `search` and 6k for `context`. Use `maxDepth` to limit `trace`.
 - **Continuation.** A paged list can end with `… 18 more (showing 1–20 of 38); continue with
-  offset=20`. Under a tight budget, `context` can omit an entry without a notice
-  ([#40](https://github.com/Chofito/astrograph/issues/40)).
+  offset=20`. When source does not fit, `context` falls back to the signature. If that also
+  exceeds the budget, it lists or counts the remaining symbols. Raise `maxTokens` or request
+  a listed `#id` with `astrograph_node`.
 - **`outline`** shows what a file, directory or class contains (signatures and line ranges, no
   bodies), so an agent reads only the lines it needs.
 - **Line-numbered source** (`72│ async updateItemV2(…`), so edits and follow-up reads can target lines.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `context` now shows a signature or reports an omission when a source block exceeds the
+  remaining token budget ([#40](https://github.com/Chofito/astrograph/issues/40)).
 - The agent skill and the MCP server instructions now say when grep is the better tool (literal
   text, string contents, CSS classes, config keys, concepts with no symbol name) and to switch to
   it when `search` or `context` returns nothing relevant, so agents stop spending a round trip on
@@ -61,6 +63,8 @@
   (`function run(process: Job) { process.start() }`) is no longer reported as `external`; calls on
   it are matched like those on any other untyped value. The index is rebuilt on first use
   (`SCHEMA_VERSION` bumped to `9`).
+- `trace` now shows the correct file and line for each reference, including single-hop paths,
+  and names the member when a class reaches the next symbol through that member.
 
 ## 0.2.2 — 2026-10-14
 
