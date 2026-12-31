@@ -1448,16 +1448,21 @@ describe("change review — without an index", () => {
 
 	test("reviewChange reports missing input even when the caller gives the baseline graph", async () => {
 		const { root, baseDir } = createChange();
+		writeFileSync(join(root, "src/added.ts"), "export function added() {}\n");
 		await index(root);
 		await index(baseDir);
 		const [project, baseProject] = [Project.open(root), Project.open(baseDir)];
 		try {
 			const document = mustSpec(BASELINE_SPEC, spec).document;
-			const baseline = { spec: document, graph: baseProject.graph };
+			const bound = mustBindings(BASELINE_BINDINGS.replace("createBooking", "create"), bindings);
+			const baseline = { spec: document, bindings: bound, graph: baseProject.graph };
 			const proposed = { spec: document, sourceRevision: "tree:x" };
 			expect(reviewChange({ baseline, proposed }).unchecked).toBe("no-project-index");
 			const indexed = { ...proposed, graph: project.graph };
-			expect(reviewChange({ baseline, proposed: indexed }).unchecked).toBe("no-changed-files");
+			const unknown = reviewChange({ baseline, proposed: indexed, declaredScope: ["src"] });
+			expect(unknown.unchecked).toBe("no-changed-files");
+			expect(unknown.removedSymbols).toEqual([]);
+			expect(unknown.unmappedEntries).toEqual([]);
 			expect(reviewChange({ baseline, proposed: indexed, changedFiles: [] }).unchecked).toBeUndefined();
 			expect(reviewChange({ baseline: { spec: document }, proposed: indexed, changedFiles: [] }).unchecked).toBe(
 				"no-baseline-index",
@@ -1466,5 +1471,84 @@ describe("change review — without an index", () => {
 			project.close();
 			baseProject.close();
 		}
+	});
+});
+
+describe("change review — the index configuration of the project", () => {
+	const spec = "specs/rooms.yaml";
+	const files: Record<string, string> = {
+		[spec]: BASELINE_SPEC,
+		"src/gen/a.ts": "export function gen() {}\nexport function goneGen() {}\n",
+		"src/b.ts": "export function kept() {}\nexport function gone() {}\n",
+		"src/big.ts": `export function goneBig() {}\n// ${"x".repeat(600_000)}\n`,
+	};
+
+	/** Reviews a change that removes `goneGen`, `gone` and `goneBig`, and edits `gen`. */
+	async function removedSymbols(options: {
+		project?: string;
+		config?: object | ((path: string) => void);
+		committed?: object;
+	}) {
+		const repo = createProjectDir("config", {});
+		const root = join(repo, options.project ?? "");
+		const write = (rel: string, content: string) => {
+			mkdirSync(dirname(join(root, rel)), { recursive: true });
+			writeFileSync(join(root, rel), content);
+		};
+		const configFile = ".astrograph/config.json";
+		for (const [rel, content] of Object.entries(files)) write(rel, content);
+		if (options.committed) write(configFile, JSON.stringify(options.committed));
+		runGit(repo, ["init", "-q", "-b", "main"]);
+		runGit(repo, ["add", "-A"]);
+		runGit(repo, ["commit", "-q", "-m", "base"]);
+		rmSync(join(root, ".astrograph"), { recursive: true, force: true });
+		mkdirSync(join(root, ".astrograph"));
+		if (typeof options.config === "function") options.config(join(root, configFile));
+		else if (options.config) write(configFile, JSON.stringify(options.config));
+		write("src/gen/a.ts", "export function gen() {\n\treturn 1;\n}\n");
+		write("src/b.ts", "export function kept() {}\n");
+		write("src/big.ts", (files["src/big.ts"] ?? "").replace("goneBig", "stays"));
+
+		const res = await runSpec(["review", spec, "--base", "main"], { cwd: root });
+		expect(res.exitCode).toBe(0);
+		const out = Bun.stripANSI(res.stdout);
+		const removed = [...out.matchAll(/\[removed-symbol\] [^:]+:(\S+)/g)].map((m) => m[1]);
+		return { out, removed };
+	}
+
+	for (const project of ["", "packages/app"]) {
+		const where = project || "repository root";
+		test(`CLI spec review --base excludes the same code on both sides (${where})`, async () => {
+			expect((await removedSymbols({ project })).removed).toEqual(["gone", "goneGen"]);
+			expect((await removedSymbols({ project, config: { exclude: ["src/gen/**"] } })).removed).toEqual(["gone"]);
+			const all = await removedSymbols({ project, config: { exclude: ["/src/"] } });
+			expect(all.out).toContain("NO DRIFT DETECTED");
+			expect(all.out).toContain("0 removed baseline symbol(s)");
+		});
+
+		test(`CLI spec review --base uses the maxFileSize of the project on both sides (${where})`, async () => {
+			const larger = await removedSymbols({ project, config: { maxFileSize: 700_000 } });
+			expect(larger.removed).toEqual(["gone", "goneBig", "goneGen"]);
+			const smaller = await removedSymbols({ project, config: { maxFileSize: 10 } });
+			expect(smaller.removed).toEqual([]);
+		});
+	}
+
+	test("CLI spec review --base ignores the configuration committed in the baseline", async () => {
+		const committed = { exclude: ["src/b.ts"], maxFileSize: 700_000 };
+		expect((await removedSymbols({ committed, config: { exclude: ["src/gen/**"] } })).removed).toEqual(["gone"]);
+		expect((await removedSymbols({ committed })).removed).toEqual(["gone", "goneGen"]);
+	});
+
+	test("CLI spec review --base follows a linked configuration without repeating its content in an error", async () => {
+		const outside = createProjectDir("config-outside", {
+			"valid.json": '{ "exclude": ["src/gen/**"] }',
+			"token.json": "secret-token",
+		});
+		const linkTo = (name: string) => (path: string) => symlinkSync(join(outside, name), path);
+		expect((await removedSymbols({ config: linkTo("valid.json") })).removed).toEqual(["gone"]);
+		const error = await removedSymbols({ config: linkTo("token.json") }).catch((e: Error) => e);
+		expect(String(error)).toContain("config.json: it is not valid JSON");
+		expect(String(error)).not.toContain("secret");
 	});
 });

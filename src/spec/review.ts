@@ -301,8 +301,9 @@ function isMarkdownDoc(filePath: string): boolean {
  */
 export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 	const { proposed } = input;
-	// Without a project index there is nothing to compare the baseline code with.
-	const baseline = proposed.graph ? input.baseline : { ...input.baseline, graph: undefined };
+	// Without a project index or a list of changes, comparing the baseline code would give counts that mean nothing.
+	const comparable = proposed.graph && input.changedFiles;
+	const baseline = comparable ? input.baseline : { ...input.baseline, graph: undefined };
 	const depth = input.depth ?? 3;
 	const changedFiles = [...new Set((input.changedFiles ?? []).map(normalizePath).filter(Boolean))].sort();
 	const changedSet = new Set(changedFiles);

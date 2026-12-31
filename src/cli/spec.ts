@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { findProjectRoot, Project, type SymbolInfo } from "../core";
+import { findProjectRoot, loadConfig, Project, type SymbolInfo } from "../core";
 import {
 	type BindingsDocument,
 	type BindingsResolution,
@@ -593,7 +593,8 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 			baselineSourceRev = extracted.revision;
 			baseCleanup = extracted.cleanup;
 			baseProject = Project.open(extracted.dir, { create: true });
-			await baseProject.sync();
+			// Both sides follow the rules of the project, or code that only one of them skips would look removed.
+			await baseProject.sync({ config: loadConfig(proposedDir) });
 		} else if (baseDir) {
 			baselineSourceRev = computeSourceRevision(baseDir).revision;
 			const baseRoot = findProjectRoot(baseDir);
