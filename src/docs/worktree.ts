@@ -1,10 +1,34 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import ignore from "ignore";
 import { loadConfig } from "../core";
 import { DEFAULT_EXCLUDES } from "../core/config";
+import { indexDir } from "../core/project";
 import { type Document, toLines } from "./document";
+
+/**
+ * The variables that tie git to one repository (`git rev-parse --local-env-vars`). Git sets some of them in
+ * hooks. With them, `git ls-files` could list another repository, and a private file here with the same
+ * name as a tracked one there would be read.
+ */
+export const GIT_REPOSITORY_VARIABLES = [
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	"GIT_CONFIG",
+	"GIT_CONFIG_PARAMETERS",
+	"GIT_CONFIG_COUNT",
+	"GIT_OBJECT_DIRECTORY",
+	"GIT_DIR",
+	"GIT_WORK_TREE",
+	"GIT_IMPLICIT_WORK_TREE",
+	"GIT_GRAFT_FILE",
+	"GIT_INDEX_FILE",
+	"GIT_NO_REPLACE_OBJECTS",
+	"GIT_REPLACE_REF_BASE",
+	"GIT_PREFIX",
+	"GIT_SHALLOW_FILE",
+	"GIT_COMMON_DIR",
+];
 
 /** A document that was not read, and why. */
 export interface Refusal {
@@ -25,6 +49,7 @@ export interface WorkingTree {
  */
 export function openWorkingTree(root: string): WorkingTree {
 	const tracked = trackedFiles(root);
+	indexDir(root); // Refuses a linked `.astrograph/`, whose configuration would come from elsewhere.
 	const { exclude, maxFileSize } = loadConfig(root);
 	const filter = ignore().add(DEFAULT_EXCLUDES).add(exclude);
 	return {
@@ -51,7 +76,10 @@ export function openWorkingTree(root: string): WorkingTree {
 }
 
 function trackedFiles(root: string): Map<string, { mode: string; object: string }> {
-	const result = Bun.spawnSync(["git", "ls-files", "-z", "--stage"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+	const env = { ...process.env };
+	for (const name of GIT_REPOSITORY_VARIABLES) delete env[name];
+	const options = { cwd: root, env, stdout: "pipe", stderr: "pipe" } as const;
+	const result = Bun.spawnSync(["git", "ls-files", "-z", "--stage"], options);
 	if (result.exitCode !== 0) {
 		const reason = result.stderr.toString().trim().split("\n")[0];
 		throw new Error(
@@ -69,29 +97,38 @@ function trackedFiles(root: string): Map<string, { mode: string; object: string 
 	return files;
 }
 
+/** The regular file at `path`, reached without crossing a link, or the reason why there is none. */
+function lookInside(root: string, path: string): Stats | string {
+	let current = root;
+	let stat: Stats | undefined;
+	for (const part of path.split("/")) {
+		current = join(current, part);
+		stat = lstatSync(current, { throwIfNoEntry: false });
+		if (!stat) return "not in the working tree";
+		if (stat.isSymbolicLink()) return "symbolic link";
+	}
+	return stat?.isFile() ? stat : "not a regular file";
+}
+
 /** The content of a regular file reached without crossing a link, or the reason not to read it. */
 function readInside(root: string, path: string, maxFileSize: number): Buffer | string {
+	// Before opening, so that nothing outside the project is touched, not even to see if it exists.
+	const before = lookInside(root, path);
+	if (typeof before === "string") return before;
 	let fd: number;
 	try {
 		// NONBLOCK: opening a named pipe would otherwise wait for a writer.
 		fd = openSync(join(root, path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 	} catch (error) {
 		const { code } = error as NodeJS.ErrnoException;
-		if (code === "ELOOP") return "symbolic link";
-		return code === "ENOENT" || code === "ENOTDIR" ? "not in the working tree" : `not readable (${code})`;
+		return `not readable (${code})`;
 	}
 	try {
+		// And after opening, in case a folder was swapped for a link in between.
 		const opened = fstatSync(fd);
-		if (!opened.isFile()) return "not a regular file";
-		// Checked after opening, so that a folder swapped for a link in between is noticed.
-		let current = root;
-		let stat: ReturnType<typeof lstatSync> | undefined;
-		for (const part of path.split("/")) {
-			current = join(current, part);
-			stat = lstatSync(current, { throwIfNoEntry: false });
-			if (stat?.isSymbolicLink()) return "symbolic link";
-		}
-		if (stat?.ino !== opened.ino || stat.dev !== opened.dev) return "replaced while it was being read";
+		const after = lookInside(root, path);
+		if (typeof after === "string") return after;
+		if (after.ino !== opened.ino || after.dev !== opened.dev) return "replaced while it was being read";
 		if (opened.size > maxFileSize) return `larger than ${maxFileSize} bytes`;
 		return readFileSync(fd);
 	} finally {

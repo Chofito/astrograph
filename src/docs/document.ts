@@ -19,6 +19,11 @@ export function isBlank(line: string): boolean {
 	return /^[ \t]*$/.test(line);
 }
 
+/** The text after its indentation. `trimStart` also drops characters that Markdown keeps as text. */
+export function dropIndent(line: string): string {
+	return line.replace(/^[ \t]+/, "");
+}
+
 /** Drops trailing `chars`. A regex anchored only at the end is quadratic on long runs. */
 export function dropEnd(text: string, chars: string): string {
 	let end = text.length;

@@ -56,16 +56,18 @@ revision it describes, the MCP server syncs before every `rules` call.
 yet, it is not part of indexing, and it writes nothing: each query reads the files again.
 
 - **Source** (`openWorkingTree`). `git ls-files --stage` gives the only paths that can be read. Default
-  excludes, `config.exclude` and `maxFileSize` apply as for code. Each read opens the file without
-  following a link, then checks that no folder on the way is one and that it is still the same file.
+  excludes, `config.exclude` and `maxFileSize` apply as for code, and a linked `.astrograph/` is refused.
+  Each read checks that neither the file nor a folder on the way is a link, opens it, and checks again
+  that it is the same file. Git runs without the variables that point it at another repository.
   Whatever is not read has a reason: excluded, symbolic link, not in the working tree, too large, not
   UTF-8 text. Outside git it is an error.
-- **Format** (`splitMarkdown`). One pass over the lines gives blocks of kind `frontmatter`, `heading`,
+- **Format** (`splitMarkdown`). Reads the lines from the top, looking ahead for where a fence,
+  comment or bracket closes (for brackets, up to a limit). It gives blocks of kind `frontmatter`, `heading`,
   `paragraph`, `item`, `quote`, `code`, `table`, `html`, `rule`, `esm` or `jsx`. Every non-blank line
   belongs to exactly one. Boundaries follow CommonMark and GFM. In MDX, imports, exports and JSX end at
   the first blank line outside brackets, and text between tags is ordinary Markdown.
-- **Citation** (`cite`, `formatCitation`, `parseCitation`). Works on any span of lines, so it does not
-  depend on the splitter. [DECISIONS.md](DECISIONS.md) has the format and its reasons.
+- **Citation** (`cite`, `formatCitation`, `parseCitation`). Works on any span of lines below a
+  given heading trail. [DECISIONS.md](DECISIONS.md) has the format, its reasons and what a match does not prove.
 
 The source returns a `Document` (kind and id, revision, lines). The format reads only its lines, so
 another source or format replaces one side.

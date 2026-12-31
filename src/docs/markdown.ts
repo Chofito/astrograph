@@ -1,4 +1,4 @@
-import { type Document, dropEnd, isBlank } from "./document";
+import { type Document, dropEnd, dropIndent, isBlank } from "./document";
 
 export type BlockKind =
 	| "frontmatter"
@@ -55,8 +55,9 @@ const HTML_TAG =
 	/^<(?:\/[a-z][a-z0-9-]*[ \t]*|[a-z][a-z0-9-]*(?:[ \t]+[a-z_:][\w.:-]*(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*[ \t]*\/?)>[ \t]*$/i;
 const JSX = /^(?:<[A-Za-z_$/>]|\{)/;
 const ESM = /^(?:import|export)(?=[ \t{*]|$)/;
-/** How far to look for a closing bracket before taking the first blank line as the end. */
-const MAX_BRACKET_LINES = 500;
+/** How far past the first blank line to look for a closing bracket. Both limits keep hostile files fast. */
+const MAX_BRACKET_LINES = 200;
+const MAX_BRACKET_CHARS = 8_000;
 
 /**
  * Splits a document into blocks by reading lines, without building a tree. Block boundaries follow
@@ -80,23 +81,26 @@ export function splitMarkdown(lines: readonly string[], format: Document["format
 }
 
 function frontmatter(lines: readonly string[]): Part | undefined {
-	const isFence = (line: string) => /^---[ \t]*$/.test(line);
-	// Without a key or a comment on the next line, the first `---` is a horizontal rule.
-	if (!isFence(lines[0] ?? "") || !/^(?:#|[^\s:][^:]*:(?:\s|$)|---[ \t]*$)/.test(lines[1] ?? "")) return undefined;
-	const end = lines.findIndex((line, i) => i > 0 && isFence(line));
-	return end > 0 ? { kind: "frontmatter", end } : undefined;
+	const isFence = (line: string | undefined) => line !== undefined && /^---[ \t]*$/.test(line);
+	const isKey = (line: string) => /^(?:#|[^ \t].*?:(?:[ \t]|$))/.test(line);
+	if (!isFence(lines[0]) || !(isFence(lines[1]) || isKey(lines[1] ?? ""))) return undefined;
+	const end = findFrom(lines, 1, isFence);
+	// Prose between two horizontal rules is not front matter. YAML has only keys, comments, list
+	// entries and closing brackets at the margin.
+	const isYaml = (line: string) => isBlank(line) || isKey(line) || /^(?:[ \t\]}]|-(?:[ \t]|$))/.test(line);
+	return end > 0 && lines.slice(1, end).every(isYaml) ? { kind: "frontmatter", end } : undefined;
 }
 
 function partAt(lines: readonly string[], start: number, mdx: boolean): Part {
 	const line = lines[start] as string;
 	const indent = indentOf(line);
-	const text = line.trimStart();
+	const text = dropIndent(line);
 	// MDX has no indented code.
 	if (indent >= 4 && !mdx) return { kind: "code", end: indentedEnd(lines, start) };
 
 	const fence = openFence(text);
 	if (fence) {
-		const close = findFrom(lines, start + 1, (l) => (mdx || indentOf(l) < 4) && closesFence(l.trimStart(), fence));
+		const close = findFrom(lines, start + 1, (l) => (mdx || indentOf(l) < 4) && closesFence(dropIndent(l), fence));
 		return { kind: "code", end: close > 0 ? close : lastText(lines, lines.length - 1) };
 	}
 	const level = HEADING.exec(text)?.[1]?.length;
@@ -109,7 +113,7 @@ function partAt(lines: readonly string[], start: number, mdx: boolean): Part {
 	const html = htmlEnd(lines, start, text, mdx);
 	if (html !== undefined) return { kind: "html", end: html };
 	if (mdx && JSX.test(text)) return { kind: "jsx", end: bracketsEnd(lines, start, true) };
-	if (isTable(lines, start)) return { kind: "table", end: tableEnd(lines, start, mdx) };
+	if (isTable(lines, start, mdx)) return { kind: "table", end: tableEnd(lines, start, mdx) };
 	return paragraph(lines, start, mdx);
 }
 
@@ -117,12 +121,12 @@ function paragraph(lines: readonly string[], start: number, mdx: boolean): Part 
 	let end = start;
 	for (let i = start + 1; i < lines.length; i++) {
 		const line = lines[i] as string;
-		const text = line.trimStart();
+		const text = dropIndent(line);
 		if ((mdx || indentOf(line) < 4) && SETEXT.test(text)) {
-			const title = lines.slice(start, i).map((l) => l.trim());
+			const title = lines.slice(start, i).map((l) => dropIndent(dropEnd(l, " \t")));
 			return { kind: "heading", end: i, heading: { level: text[0] === "=" ? 1 : 2, text: title.join(" ") } };
 		}
-		if (isBlank(line) || interrupts(line, INTERRUPTING_ITEM, mdx) || isTable(lines, i)) break;
+		if (isBlank(line) || interrupts(line, INTERRUPTING_ITEM, mdx) || isTable(lines, i, mdx)) break;
 		end = i;
 	}
 	return { kind: "paragraph", end };
@@ -131,7 +135,7 @@ function paragraph(lines: readonly string[], start: number, mdx: boolean): Part 
 /** Whether `line` starts another block although no blank line comes before it. */
 function interrupts(line: string, item: RegExp, mdx: boolean): boolean {
 	if (!mdx && indentOf(line) >= 4) return false;
-	const text = line.trimStart();
+	const text = dropIndent(line);
 	return (
 		text.startsWith(">") ||
 		HEADING.test(text) ||
@@ -170,7 +174,7 @@ function quoteEnd(lines: readonly string[], start: number, mdx: boolean): number
 	let end = start;
 	for (let i = start; i < lines.length; i++) {
 		const line = lines[i] as string;
-		const text = line.trimStart();
+		const text = dropIndent(line);
 		if (text.startsWith(">") && (mdx || indentOf(line) < 4)) open = continues(text.slice(1));
 		else if (!open || isBlank(line) || interrupts(line, ITEM, mdx)) break;
 		end = i;
@@ -181,19 +185,28 @@ function quoteEnd(lines: readonly string[], start: number, mdx: boolean): number
 /** Follows the text inside an item or a quote: after each line, whether it ends in an open paragraph. */
 function paragraphTracker(): (content: string) => boolean {
 	let fence: string | undefined;
+	/** Quote markers in front of the open fence. A line with fewer of them has left the quote and the fence. */
+	let depth = 0;
 	return (content) => {
 		if (fence) {
-			if (closesFence(content.trimStart(), fence)) fence = undefined;
-			return false;
+			let inner = dropIndent(content);
+			let level = 0;
+			for (; level < depth && inner.startsWith(">"); level++) inner = dropIndent(inner.slice(1));
+			if (level === depth) {
+				if (closesFence(inner, fence)) fence = undefined;
+				return false;
+			}
 		}
-		const text = content.replace(NESTED_MARKERS, "");
+		const markers = NESTED_MARKERS.exec(content)?.[0] ?? "";
+		const text = content.slice(markers.length);
 		fence = openFence(text);
-		return !fence && text !== "" && !HEADING.test(text) && !RULE.test(content.trimStart());
+		depth = markers.split(">").length - 1;
+		return !fence && text !== "" && !HEADING.test(text) && !RULE.test(dropIndent(content));
 	};
 }
 
 function openFence(text: string): string | undefined {
-	const match = /^(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(text);
+	const match = /^(?:(`{3,})[^`]*$|(~{3,}))/.exec(text);
 	return match?.[1] ?? match?.[2];
 }
 
@@ -203,21 +216,23 @@ function closesFence(text: string, fence: string): boolean {
 }
 
 function headingText(rest: string): string {
-	const text = rest.trim();
+	const text = dropIndent(dropEnd(rest, " \t"));
 	const bare = dropEnd(text, "#");
-	return bare === "" || /[ \t]/.test(bare.at(-1) as string) ? bare.trim() : text;
+	return bare === "" || isBlank(bare.at(-1) as string) ? dropEnd(bare, " \t") : text;
 }
 
 /** GFM: a header row, then a delimiter row with the same number of cells. */
-function isTable(lines: readonly string[], i: number): boolean {
+function isTable(lines: readonly string[], i: number, mdx: boolean): boolean {
 	const header = lines[i] as string;
-	const delimiter = lines[i + 1]?.trimStart() ?? "";
+	const next = lines[i + 1] ?? "";
+	const delimiter = dropIndent(next);
+	if (!mdx && indentOf(next) >= 4) return false;
 	if (!delimiter.includes("|") || !header.includes("|") || !DELIMITER_ROW.test(delimiter)) return false;
 	return cellCount(header) === cellCount(delimiter);
 }
 
 function cellCount(row: string): number {
-	const text = row.trim();
+	const text = dropIndent(dropEnd(row, " \t"));
 	const pipes = text.match(/(?<!\\)\|/g)?.length ?? 0;
 	return pipes + 1 - (text.startsWith("|") ? 1 : 0) - (text.length > 1 && /[^\\]\|$/.test(text.slice(-2)) ? 1 : 0);
 }
@@ -253,21 +268,25 @@ function htmlEnd(lines: readonly string[], start: number, text: string, mdx: boo
 function bracketsEnd(lines: readonly string[], start: number, jsx: boolean): number {
 	const isOpen = bracketTracker(jsx);
 	let fallback: number | undefined;
+	let chars = 0;
 	for (let i = start; i < lines.length; i++) {
-		const open = isOpen(lines[i] as string);
-		const next = lines[i + 1];
-		const text = next?.trimStart() ?? "";
+		const line = lines[i] as string;
+		chars += line.length;
+		// Up to `fallback` the lines belong to this block. Past it, another block may read them again.
+		if (fallback !== undefined && (i - start > MAX_BRACKET_LINES || chars > MAX_BRACKET_CHARS)) break;
+		const open = isOpen(line);
+		const text = dropIndent(lines[i + 1] ?? "");
 		if (text !== "" && !(jsx && (HEADING.test(text) || openFence(text)))) continue;
 		if (!open) return i;
 		fallback ??= i;
-		if (i - start > MAX_BRACKET_LINES) break;
 	}
 	return fallback ?? start;
 }
 
 /**
- * After each line, whether a bracket, template or comment is still open. It knows strings, but not
- * regular expressions. In JSX, only what is inside `{}` is code: an apostrophe in text is not a string.
+ * After each line, whether a bracket, tag, template or comment is still open. It knows strings, but not
+ * regular expressions. In JSX, only what is inside `{}` is code, and only a tag has attribute strings:
+ * an apostrophe in text is not a string.
  */
 function bracketTracker(jsx: boolean): (line: string) => boolean {
 	const CLOSERS: Record<string, string> = { "{": "}", "(": ")", "[": "]" };
@@ -289,8 +308,18 @@ function bracketTracker(jsx: boolean): (line: string) => boolean {
 					stack.push("}");
 					i++;
 				}
+			} else if (top === '"' || top === "'") {
+				const close = line.indexOf(top, i);
+				if (close < 0) break;
+				stack.pop();
+				i = close;
+			} else if (top === ">") {
+				if (char === ">") stack.pop();
+				else if (char === "{") stack.push("}");
+				else if (char === '"' || char === "'") stack.push(char);
 			} else if (jsx && !top) {
 				if (char === "{") stack.push("}");
+				else if (char === "<" && /[A-Za-z_$/>]/.test(line[i + 1] ?? "")) stack.push(">");
 			} else if (char === '"' || char === "'") {
 				for (i++; i < line.length && line[i] !== char; i++) if (line[i] === "\\") i++;
 			} else if (char === "/" && line[i + 1] === "/") {

@@ -18,7 +18,7 @@ import { Project } from "../src/core";
 import { type Citation, cite, formatCitation, parseCitation, spanDigest } from "../src/docs/citation";
 import { type Document, isBlank, toLines } from "../src/docs/document";
 import { type Block, splitMarkdown } from "../src/docs/markdown";
-import { openWorkingTree, type Refusal } from "../src/docs/worktree";
+import { GIT_REPOSITORY_VARIABLES, openWorkingTree, type Refusal } from "../src/docs/worktree";
 
 const temps: string[] = [];
 afterAll(() => {
@@ -117,6 +117,7 @@ describe("splitting", () => {
 		]);
 		expect(outline("a | b\n--- | ---\n1 | 2\n# h")).toEqual(["table 1-3", "heading 4-4"]);
 		expect(outline("a | b | c\n--- | ---")).toEqual(["paragraph 1-2"]);
+		expect(outline("a | b\n    --- | ---")).toEqual(["paragraph 1-2"]);
 	});
 
 	test("each top-level list item is a block, with everything nested in it", () => {
@@ -161,10 +162,36 @@ describe("splitting", () => {
 		]);
 	});
 
+	test("a fence inside nested quotes and items closes, or ends with its container", () => {
+		expect(outline("> > ```\n> > # c\n> > ```\n> > text\nlazy")).toEqual(["quote 1-5"]);
+		expect(outline("- > ```\n  > # c\n  > ```\n  > text\nlazy")).toEqual(["item 1-5"]);
+		expect(outline("> > ```\n> text\nlazy")).toEqual(["quote 1-3"]);
+		expect(outline("- ```\n  > ```\n  text\nnot lazy")).toEqual(["item 1-3", "paragraph 4-4"]);
+	});
+
+	test("only spaces and tabs indent a line", () => {
+		for (const other of ["\f", "\v", "\u00a0", "\u2028", "\u3000"]) {
+			expect(outline(`${other}# no\n${other}- no\n${other}`)).toEqual(["paragraph 1-3"]);
+			expect(splitMarkdown([`# T${other}`], "markdown")[0]?.trail).toEqual([`T${other}`]);
+		}
+		expect(outline("~~~ a\u2028b\n# no\n~~~")).toEqual(["code 1-3"]);
+	});
+
 	test("front matter only at the top and only when it is closed", () => {
 		expect(outline("---\ntitle: x\n\n# note: y\n---\n# T")).toEqual(["frontmatter 1-5", "heading 6-6"]);
 		expect(outline("---\ntitle: x\n")).toEqual(["rule 1-1", "paragraph 2-2"]);
 		expect(outline("---\n\nProse.\n\n---\n")).toEqual(["rule 1-1", "paragraph 3-3", "rule 5-5"]);
+		expect(outline("---\nNote: hello\n\nSome prose.\n\n# Heading\n\n---")).toEqual([
+			"rule 1-1",
+			"paragraph 2-2",
+			"paragraph 4-4",
+			"heading 6-6",
+			"rule 8-8",
+		]);
+		expect(outline("---\n- a\n---\n")).toEqual(["rule 1-1", "item 2-2", "rule 3-3"]);
+		// Valid YAML with a comment, and front matter for every other tool too.
+		expect(outline("---\nNote: hello\n\n# Heading\n\n---")).toEqual(["frontmatter 1-6"]);
+		expect(outline("---\na:\n- b\n\n  c: |\n    text\n'd': [\n]\n---")).toEqual(["frontmatter 1-9"]);
 		expect(outline("\n---\na: 1\n---")).toEqual(["rule 2-2", "heading 3-4"]);
 	});
 
@@ -210,6 +237,16 @@ describe("splitting", () => {
 		]);
 		expect(readdirSync(dirname(marker))).toEqual([]);
 		expect(outline("import a from 'a'\n\n{x}")).toEqual(["paragraph 1-1", "paragraph 3-3"]);
+		expect(outline('<Comp title="a { b" />\n\n# Yes\n\n}', "mdx")).toEqual(["jsx 1-1", "heading 3-3", "paragraph 5-5"]);
+		expect(outline("<Comp\n  a='{\n\n>'\n\n  b\n/>\n\nit's <b>{x}</b>\n\ntext", "mdx")).toEqual([
+			"jsx 1-7",
+			"paragraph 9-9",
+			"paragraph 11-11",
+		]);
+		// The search for a closing bracket goes past blank lines, but not for ever.
+		expect(outline(`{\n\n${"x".repeat(5000)}\n}`, "mdx")).toEqual(["jsx 1-4"]);
+		expect(outline(`{\n\n${"x".repeat(9000)}\n}`, "mdx")).toEqual(["jsx 1-1", "paragraph 3-4"]);
+		expect(outline(`{\n\n${"x\n".repeat(300)}}`, "mdx")).toEqual(["jsx 1-1", "paragraph 3-303"]);
 		// A bracket that never closes must not swallow the rest of the page.
 		expect(outline("export const a = {\n\n# Title\n\ntext", "mdx")).toEqual([
 			"esm 1-1",
@@ -316,13 +353,17 @@ describe("splitting", () => {
 			"```\n```\n".repeat(n / 8),
 			"<!--\n-->\n".repeat(n / 8),
 		);
-		const started = performance.now();
+		// Brackets that never close, before one very long line or very many short ones.
+		inputs.push(`${"{\n\n".repeat(20_000)}${"x".repeat(400_000)}`, `${"{\n\n".repeat(250)}${"x\n".repeat(200_000)}`);
+		inputs.push('<a b="\n\n'.repeat(n / 10));
+		inputs.push("{\n\n".repeat(170_000), `{${"y".repeat(36)}\n\n`.repeat(12_800));
 		for (const input of inputs) {
+			const started = performance.now();
 			const lines = toLines(input);
 			for (const format of ["markdown", "mdx"] as const) splitMarkdown(lines, format);
 			spanDigest(lines, 1, 1);
+			expect(performance.now() - started, JSON.stringify(input.slice(0, 20))).toBeLessThan(5000);
 		}
-		expect(performance.now() - started).toBeLessThan(5000);
 	});
 });
 
@@ -340,6 +381,7 @@ describe("citation", () => {
 		start: 5,
 		end: 7,
 		heading: "limits",
+		trail: "3f1c",
 		revision: "0123456789ab",
 		bytes: 312,
 		digest: "ab".repeat(16),
@@ -347,7 +389,7 @@ describe("citation", () => {
 
 	test("is one string that reads back to the same data", () => {
 		const text = formatCitation(sample);
-		expect(text).toMatch(/^agcite1:file:docs\/a\.md:5-7:limits:0123456789ab:t1\.312\.(ab){16}\.[0-9a-f]{4}$/);
+		expect(text).toMatch(/^agcite1:file:docs\/a\.md:L5-7:limits\.3f1c:0123456789ab:t1\.312\.(ab){16}\.[0-9a-f]{4}$/);
 		expect(parseCitation(`  ${text}\n`)).toEqual(sample);
 		for (const id of ["a b/ñ:c#d.md", "$(x)/`y`/~z'\".md", "__tests__/_a_b_.md", "100%/%41.md", "日本/@x,{y}.mdx"]) {
 			const citation = { ...sample, id, end: 5, heading: "" };
@@ -356,17 +398,28 @@ describe("citation", () => {
 	});
 
 	test("needs no quoting in YAML, Markdown or a shell", () => {
+		expect(formatCitation({ ...sample, id: "docs/_a_b.md" })).toContain(":docs/%5Fa_b.md:");
 		for (const id of [
 			"docs/a.md",
 			"a b/ñ:c#d.md",
 			"$(x)/`y`/~z'\"!*?.md",
 			"docs/__tests__/_x_.md",
+			"docs/_bar.md",
+			"é_a_é/b__c_/_.md",
 			"@me/[a](b)<c>&.md",
 		]) {
 			const text = formatCitation({ ...sample, id, heading: "" });
 			expect(text).toMatch(/^[\w./:%-]+$/);
 			expect(parseYaml(`why: ${text}\nall: [${text}, {a: ${text}}]`)).toEqual({ why: text, all: [text, { a: text }] });
-			expect(Bun.markdown.html(`See ${text}, and (${text}).`)).toBe(`<p>See ${text}, and (${text}).</p>\n`);
+			const html = (markdown: string) => Bun.markdown.html(markdown).trim();
+			expect(html(`See ${text}, and (${text}).`)).toBe(`<p>See ${text}, and (${text}).</p>`);
+			expect(html(`Some _${text}_ and __${text}__ here_ too_`)).toBe(
+				`<p>Some <em>${text}</em> and <strong>${text}</strong> here_ too_</p>`,
+			);
+			expect(html(`| a | b |\n|---|---|\n| _x | ${text} |`)).toContain(`<td>${text}</td>`);
+			// Some renderers turn `:100:` or `:bug:` into an emoji, so no such name stands alone.
+			const [, , , position, heading] = text.split(":");
+			for (const field of [position, heading]) expect(field).not.toMatch(/^[a-z0-9_+-]+$/);
 			for (const shell of ["sh", "bash", "zsh"].filter((s) => Bun.which(s))) {
 				const extended = shell === "zsh" ? "setopt extendedglob; " : "";
 				const run = Bun.spawnSync([shell, "-c", `${extended}printf '%s|' ${text} --cite=${text}`]);
@@ -399,7 +452,7 @@ describe("citation", () => {
 		const heading = "¿Por qué no hay un demonio? A **very** long explanation that does not fit";
 		const at = (id: string) => cite(document(`# ${heading}\n\ntext`, id), { start: 3, end: 3, trail: [heading] });
 		expect(at("D.md").heading).toBe("por-que-no-hay-un-demonio-a-very-long");
-		expect(at("docs/decisions/room-turnover.md").heading).toBe("por-que-no-hay-un");
+		expect(at("docs/decisions/room-turnover.md").heading).toBe("por-que-no");
 		expect(at("docs/decisions/0007-a-long-name-for-a-record.md").heading).toBe("");
 		expect(at("日.md").heading).not.toBe("");
 		for (const id of ["D.md", "docs/decisions/room-turnover.md"]) {
@@ -407,6 +460,25 @@ describe("citation", () => {
 		}
 		expect(cite(document("text"), { start: 1, end: 1, trail: [] }).heading).toBe("");
 		expect(cite(document("text"), { start: 1, end: 1, trail: ["決定"] }).heading).toBe("");
+	});
+
+	test("the whole heading trail has a short digest, also when the heading does not fit", () => {
+		const trail = (...headings: string[]) =>
+			cite(document("text", `${"long/".repeat(30)}a.md`), { start: 1, end: 1, trail: headings });
+		const base = trail("Café  rooms", "Agreed");
+		expect(base.heading).toBe("");
+		expect(formatCitation(base)).toContain(`:L1:.${base.trail}:`);
+		expect(parseCitation(formatCitation(base))).toEqual(base);
+		expect(trail("Cafe\u0301 \trooms", "Agreed").trail).toBe(base.trail);
+		const others = [
+			trail("Café rooms", "Rejected"),
+			trail("Bar", "Agreed"),
+			trail("Agreed"),
+			trail(),
+			trail("決定"),
+			trail("否決"),
+		];
+		expect(new Set([base, ...others].map((c) => c.trail)).size).toBe(7);
 	});
 
 	test("an unknown version, source or normalization is refused by name", () => {
@@ -422,7 +494,9 @@ describe("citation", () => {
 		expect(refusal(text.replace("agcite1", "agcite2"))).toContain("version 2");
 		expect(refusal("agcite12:anything at all")).toContain("version 12");
 		expect(refusal(text.replace(":file:", ":wiki:"))).toContain("`wiki`");
-		expect(refusal(text.replace(":t1.", ":p3."))).toContain("`p3`");
+		for (const name of ["p3", "md1", "pdf1", "t1a", "t2", "html-text"]) {
+			expect(refusal(text.replace(":t1.", `:${name}.`))).toContain(`normalization \`${name}\``);
+		}
 		expect(refusal("docs/a.md:5")).toContain("not a citation");
 		expect(refusal("ag1~spec.yaml~~~rule~x~summary~~0~a.b.c.d~123456")).toContain("not a citation");
 	});
@@ -439,13 +513,19 @@ describe("citation", () => {
 			text.replace(":t1", ":\n  t1"),
 			text.replace("5-7", "7-5"),
 			text.replace("5-7", "0-7"),
+			text.replace("5-7", "3-7"),
+			text.replace("L5-7", "L5"),
+			text.replace("L5-7", "5-7"),
+			text.replace("limits", "limit"),
+			text.replace(".3f1c:", ".3f1d:"),
+			text.replace(".3f1c:", ":"),
 			text.replace("docs/a.md", "docs/%zz.md"),
 			text.replace("docs/a.md", "%00.md"),
 		];
 		for (const input of damaged) expect(() => parseCitation(input)).toThrow(/damaged|not one this/);
 	});
 
-	test("hints may be edited by hand, but never to leave the project", () => {
+	test("the path may be edited by hand, but never to leave the project", () => {
 		const text = formatCitation(sample);
 		const renamed = text.replace("docs/a.md", "docs/a-much-longer-folder-name/and-a-longer-file-name.md");
 		expect(parseCitation(renamed).digest).toBe(sample.digest);
@@ -474,12 +554,20 @@ function state(root: string, text: string): string {
 		const document = tree.read(path);
 		if ("refused" in document) return undefined;
 		const { lines } = document;
-		const matches: string[] = [];
+		const matches: { at: string; inContext: boolean }[] = [];
+		const blocks = splitMarkdown(lines, document.format);
+		/** Whether the text still stands on its own, below the same headings. */
+		const inContext = (start: number, end: number) => {
+			const first = blocks.find((b) => b.start === start);
+			if (!first || !blocks.some((b) => b.end === end)) return false;
+			return cite(document, { start, end, trail: first.trail }).trail === citation.trail;
+		};
 		for (let start = 1; start <= lines.length; start++) {
 			for (let end = start; end <= lines.length; end++) {
 				if (isBlank(lines[start - 1] as string) || isBlank(lines[end - 1] as string)) continue;
 				const span = spanDigest(lines, start, end);
-				if (span.bytes === citation.bytes && span.digest === citation.digest) matches.push(`${path}:${start}-${end}`);
+				if (span.bytes !== citation.bytes || span.digest !== citation.digest) continue;
+				matches.push({ at: `${path}:${start}-${end}`, inContext: inContext(start, end) });
 			}
 		}
 		return { matches, unchanged: document.revision === citation.revision };
@@ -487,10 +575,12 @@ function state(root: string, text: string): string {
 	const cited = find(citation.id);
 	const here = `${citation.id}:${citation.start}-${citation.end}`;
 	// Same bytes as when it was cited: the line hint is exact, even among duplicates.
-	if (cited?.unchanged && cited.matches.includes(here)) return "current";
+	if (cited?.unchanged && cited.matches.some((m) => m.at === here)) return "current";
 	const matches = cited?.matches.length ? cited.matches : tree.paths.flatMap((path) => find(path)?.matches ?? []);
 	if (matches.length > 1) return "ambiguous";
-	if (matches.length === 1) return matches[0] === here ? "current" : `moved ${matches[0]}`;
+	const [match] = matches;
+	if (match && !match.inContext) return `context changed ${match.at}`;
+	if (match) return match.at === here ? "current" : `moved ${match.at}`;
 	return cited ? "stale" : "missing";
 }
 
@@ -507,7 +597,7 @@ describe("a saved citation", () => {
 	});
 
 	test("tells current, moved, stale, ambiguous and missing apart", () => {
-		expect(saved).toStartWith("agcite1:file:docs/rooms.md:5-6:turnover:");
+		expect(saved).toMatch(/^agcite1:file:docs\/rooms\.md:L5-6:turnover\.[0-9a-f]{4}:/);
 		expect(state(root, saved)).toBe("current");
 
 		save("docs/rooms.md", text.replaceAll("\n", "\r\n"));
@@ -531,6 +621,31 @@ describe("a saved citation", () => {
 		expect(state(root, saved)).toBe("current");
 	});
 
+	test("the same text in another context is never current", () => {
+		const quote = "Leave 15 minutes\nbetween bookings.";
+		const changed: Record<string, [string, string]> = {
+			"an exception in the same paragraph": [`${quote}\nExcept on Sundays.`, "5-6"],
+			"a condition before it": [`Until May:\n${quote}`, "6-7"],
+			"commented out": [`<!--\n${quote}\n-->`, "6-7"],
+			"commented out with blank lines": [`<!--\n\n${quote}\n\n-->`, "7-8"],
+			fenced: [`\`\`\`\n${quote}\n\`\`\``, "6-7"],
+		};
+		for (const [name, [replacement, at]] of Object.entries(changed)) {
+			save("docs/rooms.md", text.replace(quote, replacement));
+			expect(state(root, saved), name).toBe(`context changed docs/rooms.md:${at}`);
+		}
+		for (const [from, to] of [
+			["Turnover", "Rejected"],
+			["Turnover", "Turnover (rejected)"],
+			["Rooms", "Rejected rooms"],
+		] as const) {
+			save("docs/rooms.md", text.replace(from, to));
+			expect(state(root, saved), to).toBe("context changed docs/rooms.md:5-6");
+		}
+		save("docs/rooms.md", text);
+		expect(state(root, saved)).toBe("current");
+	});
+
 	test("a duplicate that was already there is not ambiguous while the file is unchanged", () => {
 		save("docs/twice.md", "# A\n\nSame.\n\n# B\n\nSame.\n");
 		git(root, "add", "-A");
@@ -547,11 +662,15 @@ describe("a saved citation", () => {
 		git(root, "add", "-A");
 		const document = read(root, "docs/list.md");
 		expect(outline(document.lines.join("\n"))).toEqual(["item 1-1", "item 2-2", "paragraph 4-5"]);
-		const spans = [[1, 2, 3, 4] as const, [5, 5, 7, 7] as const];
+		const spans = [[1, 2] as const, [5, 5] as const];
 		const citations = spans.map(([start, end]) => formatCitation(cite(document, { start, end, trail: [] })));
 		for (const citation of citations) expect(state(root, citation)).toBe("current");
 		save("docs/list.md", "Intro.\n\n- one\n- two\n\nfirst line\nsecond line\n");
-		expect(citations.map((c) => state(root, c))).toEqual(spans.map(([, , s, e]) => `moved docs/list.md:${s}-${e}`));
+		// The text is found either way. Half a paragraph has no boundary to confirm its context.
+		expect(citations.map((c) => state(root, c))).toEqual([
+			"moved docs/list.md:3-4",
+			"context changed docs/list.md:7-7",
+		]);
 	});
 });
 
@@ -569,6 +688,7 @@ describe("files of the working tree", () => {
 			"docs/ñandú.md": "# Bird\n",
 			"src/a.ts": "export const a = 1;\n",
 			"swapped/b.md": "# Inside\n",
+			"swapped/not-there.md": "# Inside\n",
 			"replaced.md": "# Inside\n",
 			"binary.md": new Uint8Array([35, 32, 0, 1, 2]),
 			"latin1.md": new Uint8Array([35, 32, 0xf1, 10]),
@@ -604,6 +724,7 @@ describe("files of the working tree", () => {
 			"link.md": "symbolic link",
 			"replaced.md": "symbolic link",
 			"swapped/b.md": "symbolic link",
+			"swapped/not-there.md": "symbolic link",
 			"vendor/lib/README.md": "excluded",
 		});
 		expect(JSON.stringify(results)).not.toContain(secret);
@@ -626,6 +747,41 @@ describe("files of the working tree", () => {
 			"larger than 20 bytes",
 			"excluded",
 		]);
+	});
+
+	test("a linked .astrograph is refused without reading its configuration", () => {
+		const project = repository({ "a.md": "# A\n" });
+		const elsewhere = tempDir();
+		write(elsewhere, { "config.json": secret });
+		symlinkSync(elsewhere, join(project, ".astrograph"));
+		let message = "";
+		try {
+			openWorkingTree(project);
+		} catch (error) {
+			message = (error as Error).message;
+		}
+		expect(message).toContain("is a symbolic link");
+		expect(message).not.toContain(secret);
+	});
+
+	test("a git hook of another repository does not change which files are read", () => {
+		const project = repository({ "a.md": "# A\n", ".gitignore": "private.md\n" });
+		write(project, { "private.md": `# ${secret}\n` });
+		const other = repository({ "private.md": "# Public there\n" });
+		const source = JSON.stringify(join(import.meta.dir, "../src/docs/worktree.ts"));
+		const script = `const { openWorkingTree } = await import(${source});
+			console.log(JSON.stringify(openWorkingTree(${JSON.stringify(project)}).paths));`;
+		for (const env of [
+			{ GIT_DIR: join(other, ".git") },
+			{ GIT_DIR: join(other, ".git"), GIT_WORK_TREE: project },
+			{ GIT_INDEX_FILE: join(other, ".git/index") },
+		]) {
+			const run = Bun.spawnSync(["bun", "-e", script], { env: { ...process.env, ...env } });
+			expect(run.stdout.toString().trim()).toBe('["a.md"]');
+		}
+		// The list in the source has to keep up with git.
+		const known = git(project, "rev-parse", "--local-env-vars").trim().split("\n");
+		expect(known.filter((name) => !GIT_REPOSITORY_VARIABLES.includes(name))).toEqual([]);
 	});
 
 	test("a project below the repository root sees only its own files", () => {

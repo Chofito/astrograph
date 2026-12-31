@@ -5,10 +5,11 @@ import { type Document, dropEnd, isBlank } from "./document";
  * A citation is one string that people save in their own files, so it has to outlive the search
  * engine and the splitting rules. DECISIONS.md explains each choice.
  *
- *   agcite1:file:docs/rooms.md:5-6:turnover:3f1c0a9be2d4:t1.35.<32 hex>.<4 hex>
- *   version source id          lines heading revision    normalization.bytes.digest.check
+ *   agcite1:file:docs/rooms.md:L5-6:turnover.3f1c:3f1c0a9be2d4:t1.35.<32 hex>.<4 hex>
+ *   version source id          lines heading.trail revision    normalization.bytes.digest.check
  *
- * The digest finds the text. Id, lines and heading only say where to look first.
+ * The digest finds the text. Id, lines and heading only say where to look first. A digest that matches
+ * does not prove that the text still means the same: DECISIONS.md says what else to check.
  */
 export interface Citation {
 	source: "file";
@@ -19,6 +20,8 @@ export interface Citation {
 	end: number;
 	/** Slug of the innermost heading, possibly cut or empty. */
 	heading: string;
+	/** Short digest of every heading above the span. If it differs, the context changed. */
+	trail: string;
 	revision: string;
 	/** UTF-8 size of the normalized span. */
 	bytes: number;
@@ -55,11 +58,24 @@ export function spanDigest(lines: readonly string[], start: number, end: number)
 	return { bytes: Buffer.byteLength(text), digest: sha256(text).slice(0, 32) };
 }
 
-/** Cites any span of a document. A block is one, but the span does not have to be a block. */
+/**
+ * Four digits of the headings above a span, outermost first, in NFC and with single spaces. A signal
+ * for the reader and not a proof: one change in 65,536 goes unnoticed.
+ */
+function trailDigest(trail: readonly string[]): string {
+	const headings = trail.map((heading) => heading.normalize("NFC").replace(/[ \t]+/g, " "));
+	return sha256(headings.join("\n")).slice(0, 4);
+}
+
+/**
+ * Cites any span of a document. A block is one, but the span does not have to be a block. `trail` has
+ * the headings above its first line.
+ */
 export function cite(document: Document, span: { start: number; end: number; trail: readonly string[] }): Citation {
 	const { start, end, trail } = span;
 	const { source, id, revision } = document;
-	const citation = { source, id, start, end, heading: "", revision, ...spanDigest(document.lines, start, end) };
+	const digest = spanDigest(document.lines, start, end);
+	const citation = { source, id, start, end, heading: "", trail: trailDigest(trail), revision, ...digest };
 	const room = Math.max(0, TARGET_LENGTH - formatCitation(citation).length);
 	return { ...citation, heading: slug(trail.at(-1) ?? "", room) };
 }
@@ -82,24 +98,28 @@ function slug(text: string, room: number): string {
 
 /**
  * Percent-encodes everything except `/` that YAML, a shell or Markdown could interpret, also a `_`
- * that is not inside a word, because Markdown reads `/__x__/` as bold.
+ * that is not inside a word, because Markdown reads it as emphasis.
  */
 function encodeId(id: string): string {
-	return encodeURIComponent(id)
-		.replace(/[!'()*~]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
-		.replace(/%2F/g, "/");
+	const hex = (char: string) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`;
+	// The neighbors of a `_` are looked at before encoding: `%2F` ends in a letter, `/` does not.
+	return id.replace(/_|[^_/]+/g, (part, at: number) => {
+		if (part !== "_") return encodeURIComponent(part).replace(/[!'()*~]/g, hex);
+		return /[A-Za-z0-9]/.test(id[at - 1] ?? "") && /[A-Za-z0-9]/.test(id[at + 1] ?? "") ? "_" : hex("_");
+	});
 }
 
-/** Covers only the part that nobody edits or can check by eye. Paths may be edited, for example after a rename. */
-function check(revision: string, span: string): string {
-	return sha256(`${revision}:${span}`).slice(0, 4);
+/** Covers everything after the id. The id stays out, so that a renamed folder can be replaced everywhere. */
+function check(afterId: string): string {
+	return sha256(afterId).slice(0, 4);
 }
 
 export function formatCitation(c: Citation): string {
-	const lines = c.start === c.end ? c.start : `${c.start}-${c.end}`;
+	// Without the `L`, renderers with emoji turn `:100:` into one.
+	const lines = c.start === c.end ? `L${c.start}` : `L${c.start}-${c.end}`;
 	const span = `${NORMALIZATION}.${c.bytes}.${c.digest}`;
-	const where = [c.source, encodeId(c.id), lines, c.heading, c.revision].join(":");
-	return `agcite${VERSION}:${where}:${span}.${check(c.revision, span)}`;
+	const afterId = [lines, `${c.heading}.${c.trail}`, c.revision, span].join(":");
+	return `agcite${VERSION}:${c.source}:${encodeId(c.id)}:${afterId}.${check(afterId)}`;
 }
 
 export function parseCitation(text: string): Citation {
@@ -114,31 +134,33 @@ export function parseCitation(text: string): Citation {
 	}
 	const [, source, , , , , span] = raw.split(":");
 	if (source && source !== SOURCE) throw unknown("source", source, SOURCE);
-	const normalization = span?.match(/^([a-z]\d+)\./)?.[1];
+	const normalization = span?.match(/^([a-z][a-z0-9-]*)\./)?.[1];
 	if (normalization && normalization !== NORMALIZATION) throw unknown("normalization", normalization, NORMALIZATION);
 
 	const match = raw.match(
-		/^agcite1:file:([^:\s]+):([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?:([a-z0-9-]*):([0-9a-f]{12}):(t1\.([1-9]\d{0,8})\.([0-9a-f]{32}))\.([0-9a-f]{4})$/,
+		/^agcite1:file:([^:\s]+):(L([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?:([a-z0-9-]*)\.([0-9a-f]{4}):([0-9a-f]{12}):t1\.([1-9]\d{0,8})\.([0-9a-f]{32}))\.([0-9a-f]{4})$/,
 	);
-	const [, encodedId = "", first, last = first, heading = "", revision = "", body = "", bytes, digest = "", sum] =
-		match ?? [];
+	const [
+		,
+		encodedId = "",
+		afterId = "",
+		first,
+		last = first,
+		heading = "",
+		trail = "",
+		revision = "",
+		bytes,
+		digest = "",
+	] = match ?? [];
 	const id = decodeId(encodedId);
-	if (!match || !id || Number(last) < Number(first) || check(revision, body) !== sum) {
+	if (!match || !id || Number(last) < Number(first) || check(afterId) !== match.at(-1)) {
 		throw new CitationError("damaged citation: a part is missing or altered; copy it again from where it was saved");
 	}
 	if (id.split("/").some((part) => part === "" || part === "." || part === "..")) {
 		throw new CitationError(`the citation points outside the project: ${id}`);
 	}
-	return {
-		source: SOURCE,
-		id,
-		start: Number(first),
-		end: Number(last),
-		heading,
-		revision,
-		bytes: Number(bytes),
-		digest,
-	};
+	const [start, end] = [Number(first), Number(last)];
+	return { source: SOURCE, id, start, end, heading, trail, revision, bytes: Number(bytes), digest };
 }
 
 function unknown(what: string, name: string, known: string): CitationError {
