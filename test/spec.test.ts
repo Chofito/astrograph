@@ -631,7 +631,7 @@ rules:
 			return result.ok ? computeSpecRevision(result.document) : result.diagnostics;
 		};
 		expect(revision("navigation-callers.yaml")).toBe(
-			"sha256:167a057759195651256683d2b437bd25a2dc3face3c616f1460119d0864701be",
+			"sha256:43e5acf051071aa2a9faa1e8faea5d5216997c8f6befc755d9667f82fa80d8a8",
 		);
 		expect(revision("rooms-turnover.yaml")).toBe(
 			"sha256:921d890d05257d643e4f802c3a8f86885ca976f473847319b222ed48cb274d0d",
