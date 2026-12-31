@@ -33,7 +33,8 @@ interface Scope {
 interface Bindings {
 	parent: Bindings | null;
 	isFunction: boolean;
-	names: Map<string, string | null>;
+	/** Created on the first name: most blocks bind nothing. */
+	names?: Map<string, string | null>;
 }
 
 type TestApi = "describe" | "test" | "it" | "beforeAll" | "beforeEach" | "afterAll" | "afterEach";
@@ -87,7 +88,7 @@ export function extractTypeScript(tree: Tree): Extraction {
 	const out: Extraction = { symbols: [], refs: [], imports: [], testFallbacks: [] };
 	const root = tree.rootNode;
 	const testImports = scanTestImports(root);
-	const fileBindings: Bindings = { parent: null, isFunction: true, names: new Map() };
+	const fileBindings: Bindings = { parent: null, isFunction: true };
 	let bindings = fileBindings;
 	/** Roots are settled once the walk ends: a binding may come after its use (`var`, nested functions). */
 	const roots: { ref: ExtractedRef; bindings: Bindings }[] = [];
@@ -135,12 +136,13 @@ export function extractTypeScript(tree: Tree): Extraction {
 	 */
 	const uses: { kind: "type" | "use"; node: Node; owner: number | null }[] = [];
 
-	const visitChildren = (node: Node, scope: Scope, depth: number) => {
+	// `node.type` crosses into WASM on every read, so the walk reads it once per node and passes it on.
+	const visitChildren = (node: Node, scope: Scope, depth: number, type = node.type) => {
 		const outer = bindings;
-		bindings = openBindings(node, outer);
+		bindings = openBindings(node, type, outer);
 		for (let i = 0; i < node.namedChildCount; i++) {
 			const child = node.namedChild(i);
-			if (child) visit(child, scope, depth + 1);
+			if (child) visit(child, scope, depth + 1, type);
 		}
 		bindings = outer;
 	};
@@ -571,9 +573,10 @@ export function extractTypeScript(tree: Tree): Extraction {
 		return true;
 	};
 
-	const visit = (node: Node, scope: Scope, depth: number): void => {
+	const visit = (node: Node, scope: Scope, depth: number, parentType?: string): void => {
 		if (depth > MAX_DEPTH) return;
-		switch (node.type) {
+		const nodeType = node.type;
+		switch (nodeType) {
 			case "import_statement":
 				if (scope.topLevel) visitImport(node);
 				return;
@@ -602,8 +605,8 @@ export function extractTypeScript(tree: Tree): Extraction {
 				const binding = node.childForFieldName("name") ?? node.childForFieldName("pattern");
 				const type = declaredType(node);
 				if (binding?.type === "identifier" && type) scope.types.set(binding.text, type);
-				if (binding && node.type === "variable_declarator") {
-					const target = node.parent?.type === "variable_declaration" ? functionBindings(bindings) : bindings;
+				if (binding && nodeType === "variable_declarator") {
+					const target = parentType === "variable_declaration" ? functionBindings(bindings) : bindings;
 					bindPattern(binding, target, type?.startsWith("()") ? type.slice(2) : null);
 				}
 				break;
@@ -624,41 +627,41 @@ export function extractTypeScript(tree: Tree): Extraction {
 			}
 			default:
 				// Nested declarations are not symbols: their refs fold into the owner.
-				if (scope.topLevel && isDeclaration(node.type)) {
+				if (scope.topLevel && isDeclaration(nodeType)) {
 					visitDeclaration(node, scope, false, node);
 					return;
 				}
-				if (VALUE_DECLARATIONS.has(node.type)) {
+				if (VALUE_DECLARATIONS.has(nodeType)) {
 					const name = node.childForFieldName("name");
-					if (name) bindings.names.set(name.text, null);
+					if (name) bind(bindings, name.text);
 				}
 				// Callbacks at file level or suite level are not file scope.
-				if ((scope.topLevel || scope.allowTests) && FUNCTION_VALUES.has(node.type)) {
-					visitChildren(node, { ...scope, topLevel: false, allowTests: false }, depth);
+				if ((scope.topLevel || scope.allowTests) && FUNCTION_VALUES.has(nodeType)) {
+					visitChildren(node, { ...scope, topLevel: false, allowTests: false }, depth, nodeType);
 					return;
 				}
 		}
-		visitChildren(node, scope, depth);
+		visitChildren(node, scope, depth, nodeType);
 	};
 
 	visitChildren(root, childScope(null, { topLevel: true, allowTests: true }), 0);
 	for (const { ref, bindings } of roots) ref.root = freeRoot(ref, bindings);
 	for (const s of out.symbols) {
 		// `const { fetch } = deps; const x = fetch()`: that `fetch` is neither an import nor the global.
-		if (s.returnType?.startsWith("()") && fileBindings.names.has(s.returnType.slice(2))) s.returnType = undefined;
+		if (s.returnType?.startsWith("()") && fileBindings.names?.has(s.returnType.slice(2))) s.returnType = undefined;
 	}
 	addUses(out, uses);
 	return out;
 }
 
 /** The bindings in force for a node's children: a new level for functions (with their parameters) and blocks. */
-function openBindings(node: Node, outer: Bindings): Bindings {
-	const isFunction = FUNCTION_SCOPES.has(node.type);
-	if (!isFunction && !BLOCK_SCOPES.has(node.type)) return outer;
-	const inner: Bindings = { parent: outer, isFunction, names: new Map() };
+function openBindings(node: Node, type: string, outer: Bindings): Bindings {
+	const isFunction = FUNCTION_SCOPES.has(type);
+	if (!isFunction && !BLOCK_SCOPES.has(type)) return outer;
+	const inner: Bindings = { parent: outer, isFunction };
 	if (isFunction) {
-		const own = node.type === "function_expression" ? node.childForFieldName("name") : null;
-		if (own) inner.names.set(own.text, null);
+		const own = type === "function_expression" ? node.childForFieldName("name") : null;
+		if (own) bind(inner, own.text);
 		const params = node.childForFieldName("parameters");
 		for (let i = 0; i < (params?.namedChildCount ?? 0); i++) {
 			const param = params?.namedChild(i);
@@ -666,14 +669,19 @@ function openBindings(node: Node, outer: Bindings): Bindings {
 		}
 	}
 	// `x => …` and `catch (x)`.
-	const single = isFunction || node.type === "catch_clause" ? node.childForFieldName("parameter") : null;
+	const single = isFunction || type === "catch_clause" ? node.childForFieldName("parameter") : null;
 	if (single) bindPattern(single, inner);
-	if (node.type === "for_in_statement") {
+	if (type === "for_in_statement") {
 		const kind = node.childForFieldName("kind")?.text;
 		const left = node.childForFieldName("left");
 		if (kind && left) bindPattern(left, kind === "var" ? functionBindings(outer) : inner);
 	}
 	return inner;
+}
+
+function bind(bindings: Bindings, name: string, value: string | null = null) {
+	bindings.names ??= new Map();
+	bindings.names.set(name, value);
 }
 
 /** Where `var` lands. */
@@ -688,7 +696,7 @@ function bindPattern(pattern: Node, bindings: Bindings, value: string | null = n
 	switch (pattern.type) {
 		case "identifier":
 		case "shorthand_property_identifier_pattern":
-			bindings.names.set(pattern.text, value);
+			bind(bindings, pattern.text, value);
 			return;
 		case "pair_pattern": {
 			const target = pattern.childForFieldName("value");
@@ -719,7 +727,7 @@ function freeRoot(ref: ExtractedRef, from: Bindings): string | null {
 	let root = ref.root ?? null;
 	let followed = false;
 	for (let scope: Bindings | null = from; root && scope; ) {
-		const value: string | null | undefined = scope.names.get(root);
+		const value: string | null | undefined = scope.names?.get(root);
 		if (value === undefined) {
 			scope = scope.parent;
 			continue;

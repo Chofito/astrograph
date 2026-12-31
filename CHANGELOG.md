@@ -58,8 +58,9 @@
   object (`container.resolve(UserService).save()`) keeps its edge. On the reference repositories the
   unresolved share drops, for example trpc 20.4% → 11.8% and umami 23.3% → 13.4%.
 - JS/TS: a parameter or local named like a runtime global or a package import
-  (`function run(process: Job) { process.start() }`) is no longer reported as `external`. The index
-  is rebuilt on first use (`SCHEMA_VERSION` bumped to `9`).
+  (`function run(process: Job) { process.start() }`) is no longer reported as `external`; calls on
+  it are matched like those on any other untyped value. The index is rebuilt on first use
+  (`SCHEMA_VERSION` bumped to `9`).
 
 ## 0.2.2 — 2026-10-14
 
