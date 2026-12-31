@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `spec review` can review a change that adds a spec. When the baseline does not have it, the report
+  starts with `NO APPROVED BASELINE`, the number of new cases and the path it looked for, and shows
+  passing observations as `passing on a proposed expectation`. An unknown ref or a missing
+  `--base-dir` is still an error. Baseline bindings that exist but cannot be read are now an error
+  too; before, they were ignored
+  ([#91](https://github.com/Chofito/astrograph/issues/91)).
 - `spec review --base` works from a project in a subdirectory of the repository, such as a package in
   a monorepo: it reads the baseline spec and bindings of the project, not files with the same names at
   the repository root, and names changed files relative to the project, leaving out changes outside
