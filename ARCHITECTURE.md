@@ -10,7 +10,7 @@ src/
   mcp.ts              MCP server (stdio)
   tools.ts            the tool catalog shared by CLI and MCP
   format.ts           plain-text rendering of query results, fitted to token budgets
-  spec/               experimental rule specs, bindings, evidence & change review: strict YAML subset, JSON Schema, semantic checks, symbol bindings, observation checks, baseline-vs-proposed review
+  spec/               experimental rule specs, Markdown view, bindings, evidence & change review: strict YAML subset, JSON Schema, semantic checks, symbol bindings, observation checks, baseline-vs-proposed review
   core/
     project.ts        find/open a project, sync on demand
     scan.ts           which files to index (git ls-files, excludes, size cap)
@@ -24,7 +24,12 @@ src/
 ```
 
 `astrograph spec validate <file>` runs directly on `src/spec/` without opening or creating
-`.astrograph/`. `astrograph spec bindings <spec-file>` resolves an optional separate YAML mapping
+`.astrograph/`. `astrograph spec render <file>` (`spec/markdown.ts`) prints the validated spec as
+Markdown, a function of the parsed document alone. A generated view is recognized by its first line and
+only there: `<!-- astrograph:rules v<layout version> <rule id> <rule id>… -->`. Data is escaped so it
+cannot add a block, a cell or a comment. `--compare` splits both documents by rule, section and case
+to name what differs. The marker survives edits by hand, so it proves origin, not that the view is current.
+`astrograph spec bindings <spec-file>` resolves an optional separate YAML mapping
 from stable operation IDs to path-qualified symbols (`path:qualifiedName`) using strict,
 non-guessing lookup on `Graph` (`resolveStrict`) and supports reverse lookup from an entry point
 to mapped operations and rules without persisting SQLite symbol IDs or touching indexed source.
