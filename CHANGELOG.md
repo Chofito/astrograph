@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `impact` now tags entries reachable only through inferred paths with `[inferred]` and prints the
+  explanatory note when a tag appears on the page ([#78](https://github.com/Chofito/astrograph/issues/78)).
+- `explore` now accounts for skipped symbols and preserves file headers when a source block
+  exceeds the remaining token budget, and `node --include-code` stays within `maxTokens` and
+  names the omitted lines when the first source line does not fit
+  ([#79](https://github.com/Chofito/astrograph/issues/79)).
+
 ## 0.2.3 — 2026-12-31
 
 **Security:** in 0.2.2, `astrograph init` followed symbolic links inside a repository's
