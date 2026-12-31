@@ -6,7 +6,8 @@
   nobody computed. The first line says `CODE NOT CHECKED`, and the `impact` line says to run
   `astrograph init` in the project directory. Bindings that could not be resolved are no longer
   counted as broken. If only the baseline lacks an index, the first line says
-  `REMOVED CODE NOT CHECKED` ([#104](https://github.com/Chofito/astrograph/issues/104)).
+  `REMOVED CODE NOT CHECKED`. With only `--base-spec`, it says `CHANGED AND REMOVED CODE NOT CHECKED`
+  and the `impact` line covers the bound operations ([#104](https://github.com/Chofito/astrograph/issues/104)).
 - An invalid `.astrograph/config.json` that is a symbolic link is reported without quoting the file it
   points to ([#47](https://github.com/Chofito/astrograph/issues/47)).
 - `spec review` can review a change that adds a spec. When the baseline does not have it, the report

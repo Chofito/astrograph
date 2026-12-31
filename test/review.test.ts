@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import {
 	chmodSync,
 	existsSync,
@@ -1330,9 +1330,7 @@ describe("change review — without an index", () => {
 		const none = await review(root, "--base", "main");
 		expect(none.first).toBe("CODE NOT CHECKED (no project index), no drift in what was checked");
 		expect(none.out).toContain(noProjectIndex);
-		expect(none.out).toContain(
-			"bindings & scope: broken bindings not computed · 0 removed · unmapped entries not computed",
-		);
+		expect(none.out).toContain("bindings & scope: 0 broken · 0 removed · unmapped entries not computed");
 		expect(none.out).not.toMatch(/\d+ (unchanged caller|candidate test|removed baseline symbol|unmapped)/);
 		// The rest of the report is still there.
 		expect(none.out).toContain("spec drift: 0 changed · 0 removed baseline · 0 added · 4 planned");
@@ -1377,7 +1375,7 @@ describe("change review — without an index", () => {
 		const without = await review(root, "--base-dir", baseDir, "--scope", "src");
 		expect(without.first).toBe("DRIFT DETECTED (1 warning), REMOVED CODE NOT CHECKED (no baseline index)");
 		expect(without.out).toContain(
-			"impact: 0 unchanged caller(s) · 0 candidate test(s) · removed baseline symbols and their callers not computed, the baseline has no index; use --base or run `astrograph init` in the baseline directory",
+			"impact: 0 unchanged caller(s) · 0 candidate test(s) · removed symbols and their callers not computed (needs --base, or an index in --base-dir)",
 		);
 		expect(without.out).toContain("1 unmapped entry(ies) in changed files");
 		expect(without.out).toContain("Declared scope — unmapped entries in changed files, new or not");
@@ -1392,15 +1390,81 @@ describe("change review — without an index", () => {
 		expect(indexed.out).toContain("0 unmapped entry(ies)\n");
 	});
 
-	test("CLI spec review with only --base-spec does not count the impact of unknown changes", async () => {
+	test("CLI spec review with only --base-spec counts bound operations and says so", async () => {
+		const files: Record<string, string> = {
+			...BASELINE_FILES,
+			[bindings]: BASELINE_BINDINGS.replace("uniqueRescheduleSlot", "missing"),
+		};
+		const { root, baseDir } = createChange(files);
+		writeFileSync(join(root, "src/booking.ts"), files["src/booking.ts"] ?? "");
+		await index(root);
+		const args = ["--base-spec", join(baseDir, spec), "--bindings", bindings];
+		const only = await review(root, ...args);
+		// The 4 cases without evidence and the broken binding.
+		expect(only.first).toBe(
+			"DRIFT DETECTED (5 warnings), CHANGED AND REMOVED CODE NOT CHECKED (changed files unknown)",
+		);
+		const impact =
+			"impact: bound operations only, 1 caller(s) of those with drift · 1 candidate test(s); pass --base or --base-dir for the rest";
+		expect(only.out).toContain(impact);
+		expect(only.out).toContain("bindings & scope: 1 broken · 0 removed · unmapped entries not computed");
+		expect(only.out).toContain("src/api.ts:5 handleCreateRoute");
+		const short = await review(root, ...args, "--max-tokens", "120");
+		expect(short.out).toContain(impact);
+
+		const changed = await review(root, ...args, "--changed", "src/booking.ts");
+		// Also the method that lost its binding: it is an unmapped entry of the changed file.
+		expect(changed.first).toBe("DRIFT DETECTED (6 warnings), REMOVED CODE NOT CHECKED (no baseline index)");
+		expect(changed.out).toContain("not computed (needs --base, or an index in --base-dir)");
+		expect(changed.out).not.toContain("astrograph init");
+	});
+
+	test("CLI spec review does not index the baseline when the project has no index", async () => {
+		const { root, baseDir } = createChange(BASELINE_FILES);
+		await index(baseDir);
+		writeFileSync(join(root, bindings), BASELINE_BINDINGS.split("  - operation: rooms.reschedule")[0] as string);
+		const open = spyOn(Project, "open");
+		try {
+			for (const baseline of [
+				["--base", "main"],
+				["--base-dir", baseDir],
+			]) {
+				const { out } = await review(root, ...baseline, "--bindings", bindings);
+				expect(out).toContain("bindings & scope: broken bindings not computed · 1 removed");
+				expect(out).toContain(
+					"[removed-binding] previously bound to: src/booking.ts:BookingService.uniqueRescheduleSlot",
+				);
+				expect(out).toContain(noProjectIndex);
+				expect(out).not.toContain("unchanged caller");
+			}
+			expect(open).not.toHaveBeenCalled();
+			// Nothing else would notice a wrong ref here.
+			const args = ["review", spec, "--base", "nope", "--base-spec", spec, "--changed", "src/booking.ts"];
+			expect(runSpec(args, { cwd: root })).rejects.toThrow('invalid git baseline ref "nope"');
+		} finally {
+			open.mockRestore();
+		}
+	});
+
+	test("reviewChange reports missing input even when the caller gives the baseline graph", async () => {
 		const { root, baseDir } = createChange();
 		await index(root);
-		const only = await review(root, "--base-spec", join(baseDir, spec));
-		expect(only.first).toBe("CODE NOT CHECKED (no baseline code), no drift in what was checked");
-		expect(only.out).toContain(
-			"impact: not computed, nothing says which code changed; pass --base, --base-dir or --changed",
-		);
-		const changed = await review(root, "--base-spec", join(baseDir, spec), "--changed", "src/booking.ts");
-		expect(changed.first).toBe("REMOVED CODE NOT CHECKED (no baseline index), no drift in what was checked");
+		await index(baseDir);
+		const [project, baseProject] = [Project.open(root), Project.open(baseDir)];
+		try {
+			const document = mustSpec(BASELINE_SPEC, spec).document;
+			const baseline = { spec: document, graph: baseProject.graph };
+			const proposed = { spec: document, sourceRevision: "tree:x" };
+			expect(reviewChange({ baseline, proposed }).unchecked).toBe("no-project-index");
+			const indexed = { ...proposed, graph: project.graph };
+			expect(reviewChange({ baseline, proposed: indexed }).unchecked).toBe("no-changed-files");
+			expect(reviewChange({ baseline, proposed: indexed, changedFiles: [] }).unchecked).toBeUndefined();
+			expect(reviewChange({ baseline: { spec: document }, proposed: indexed, changedFiles: [] }).unchecked).toBe(
+				"no-baseline-index",
+			);
+		} finally {
+			project.close();
+			baseProject.close();
+		}
 	});
 });

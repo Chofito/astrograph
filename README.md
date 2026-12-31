@@ -326,9 +326,10 @@ The spec and bindings must be inside the project (`--path`) once symbolic links 
 `--base-spec` or `--base-bindings` names the baseline file.
 
 Without an index of the project itself, the first line says `CODE NOT CHECKED`: the review covers only
-the spec and the evidence. Run `astrograph init` in the project directory to add callers, tests,
-bindings and removed symbols. `--base` indexes the baseline for you; a `--base-dir` without an index
-gives `REMOVED CODE NOT CHECKED`.
+the spec, the evidence and removed bindings. Run `astrograph init` in the project directory to add
+callers, tests, broken bindings and removed symbols. `--base` indexes the baseline for you; a
+`--base-dir` without an index gives `REMOVED CODE NOT CHECKED`. With only `--base-spec`, nothing says
+which code changed: callers and tests cover the bound operations only.
 
 When the baseline does not have the spec, the first lines say `NO APPROVED BASELINE`, how many cases
 are new and which path was looked for. A passing observation is then shown as `passing on a proposed

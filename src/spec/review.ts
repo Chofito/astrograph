@@ -171,8 +171,8 @@ export interface ChangeReviewCounts {
 export interface ChangeReviewReport {
 	baselineLabel: string;
 	proposedLabel: string;
-	/** Set when an index is missing: the counts that need it are zero because nobody computed them. */
-	unchecked?: { what: "CODE" | "REMOVED CODE"; why: string; hint: string };
+	/** What was missing to check the code: the counts that need it were not computed. */
+	unchecked?: "no-project-index" | "no-changed-files" | "no-baseline-index";
 	/** Set when the baseline has no spec, so nothing in this report is approved. */
 	missingBaseline?: { specFile: string; bindings?: string };
 	baselineSpecRevision?: string;
@@ -300,7 +300,9 @@ function isMarkdownDoc(filePath: string): boolean {
  * Read-only: never modifies files, git state, or remote services.
  */
 export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
-	const { baseline, proposed } = input;
+	const { proposed } = input;
+	// Without a project index there is nothing to compare the baseline code with.
+	const baseline = proposed.graph ? input.baseline : { ...input.baseline, graph: undefined };
 	const depth = input.depth ?? 3;
 	const changedFiles = [...new Set((input.changedFiles ?? []).map(normalizePath).filter(Boolean))].sort();
 	const changedSet = new Set(changedFiles);
@@ -987,7 +989,13 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 	return {
 		baselineLabel: baseline.label ?? baseline.specFile ?? "baseline",
 		proposedLabel: proposed.label ?? proposed.specFile ?? "proposed",
-		unchecked: findUnchecked(input),
+		unchecked: !proposed.graph
+			? "no-project-index"
+			: !input.changedFiles
+				? "no-changed-files"
+				: baseline.graph
+					? undefined
+					: "no-baseline-index",
 		missingBaseline: baseline.spec
 			? undefined
 			: {
@@ -1014,27 +1022,23 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 	};
 }
 
-function findUnchecked({ baseline, proposed, changedFiles }: ChangeReviewInput): ChangeReviewReport["unchecked"] {
-	if (!proposed.graph) {
-		return {
-			what: "CODE",
-			why: "no project index",
-			hint: "the project has no index; run `astrograph init` in the project directory",
-		};
+const NOT_CHECKED: Record<NonNullable<ChangeReviewReport["unchecked"]>, string> = {
+	"no-project-index": "CODE NOT CHECKED (no project index)",
+	"no-changed-files": "CHANGED AND REMOVED CODE NOT CHECKED (changed files unknown)",
+	"no-baseline-index": "REMOVED CODE NOT CHECKED (no baseline index)",
+};
+
+function formatImpact({ counts: c, unchecked }: ChangeReviewReport): string {
+	if (unchecked === "no-project-index") {
+		return "not computed, the project has no index; run `astrograph init` in the project directory";
 	}
-	if (baseline.graph) return undefined;
-	if (!changedFiles) {
-		return {
-			what: "CODE",
-			why: "no baseline code",
-			hint: "nothing says which code changed; pass --base, --base-dir or --changed",
-		};
+	if (unchecked === "no-changed-files") {
+		return `bound operations only, ${c.unchangedCallers} caller(s) of those with drift · ${c.candidateTests} candidate test(s); pass --base or --base-dir for the rest`;
 	}
-	return {
-		what: "REMOVED CODE",
-		why: "no baseline index",
-		hint: "the baseline has no index; use --base or run `astrograph init` in the baseline directory",
-	};
+	const removed = unchecked
+		? "removed symbols and their callers not computed (needs --base, or an index in --base-dir)"
+		: `${c.removedBaselineSymbols} removed baseline symbol(s)`;
+	return `${c.unchangedCallers} unchanged caller(s) · ${c.candidateTests} candidate test(s) · ${removed}`;
 }
 
 function boundedJson(value: JsonValue, maxChars = 180): string {
@@ -1050,8 +1054,8 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 	const c = report.counts;
 	const missing = report.missingBaseline;
 	const warnings = `(${c.driftWarnings} warning${c.driftWarnings === 1 ? "" : "s"})`;
-	const unchecked = report.unchecked;
-	const notChecked = unchecked && `${unchecked.what} NOT CHECKED (${unchecked.why})`;
+	const { unchecked } = report;
+	const notChecked = unchecked && NOT_CHECKED[unchecked];
 	const found = missing
 		? `NO APPROVED BASELINE, ${c.addedCases} new case${c.addedCases === 1 ? "" : "s"}${report.hasDrift ? ` ${warnings}` : ""}`
 		: report.hasDrift
@@ -1063,15 +1067,12 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 			? `${found}, ${notChecked}`
 			: `${notChecked}, no drift in what was checked`
 		: (found ?? "NO DRIFT DETECTED");
-	const noCode = unchecked?.what === "CODE";
-	const broken =
-		unchecked?.why === "no project index" ? "broken bindings not computed" : `${c.missingOrBrokenBindings} broken`;
-	const unmapped = noCode
-		? "unmapped entries not computed"
-		: `${c.unmappedEntries} unmapped entry(ies)${unchecked ? " in changed files" : ""}`;
-	const removedSymbols = unchecked
-		? `removed baseline symbols and their callers not computed, ${unchecked.hint}`
-		: `${c.removedBaselineSymbols} removed baseline symbol(s)`;
+	const unresolved = report.rules.some((r) => r.operations.some((o) => o.bindingStatus === "unresolved-binding"));
+	const broken = unresolved ? "broken bindings not computed" : `${c.missingOrBrokenBindings} broken`;
+	const unmapped =
+		unchecked === "no-project-index" || unchecked === "no-changed-files"
+			? "unmapped entries not computed"
+			: `${c.unmappedEntries} unmapped entry(ies)${unchecked ? " in changed files" : ""}`;
 
 	const out = new Out(maxTokens).add(`Change review: ${report.baselineLabel} → ${report.proposedLabel} — ${verdict}`);
 	if (missing) {
@@ -1084,9 +1085,7 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 		`  spec drift: ${c.changedExpectations} changed · ${c.removedBaselineCases} removed baseline · ${c.addedCases} added · ${c.plannedCases} planned`,
 		`  bindings & scope: ${broken} · ${c.removedBindings} removed · ${unmapped}`,
 		`  evidence: ${c.contradictions} contradiction(s) · ${c.staleEvidence} stale · ${c.missingEvidence} missing · ${c.passingCases} passing${missing ? " on proposed expectations" : ""} (proposed suite: ${report.proposedSuiteGreen ? "green" : "not green"})`,
-		noCode
-			? `  impact: not computed, ${unchecked.hint}`
-			: `  impact: ${c.unchangedCallers} unchanged caller(s) · ${c.candidateTests} candidate test(s) · ${removedSymbols}`,
+		`  impact: ${formatImpact(report)}`,
 	);
 
 	// Collect renderable blocks in priority order (drifted rules first, then unmapped entries, removed symbols, impact & docs).
@@ -1515,7 +1514,7 @@ function isSameFile(a: string, b: string): boolean {
 	return x !== undefined && y !== undefined && x.dev === y.dev && x.ino === y.ino;
 }
 
-function resolveGitCommit(cwd: string, ref: string): string {
+export function resolveGitCommit(cwd: string, ref: string): string {
 	try {
 		return runGit(cwd, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim();
 	} catch (error) {
