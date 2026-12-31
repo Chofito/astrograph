@@ -65,9 +65,18 @@ export interface ImpactEntry {
 	depth: number;
 }
 
+interface TraceLink {
+	from: number;
+	source: number;
+	line: number;
+}
+
 export interface TraceStep {
 	symbol: SymbolInfo;
+	/** Reference to the next symbol, or null at the destination. */
 	line: number | null;
+	/** Member containing the reference when expanding a class. */
+	via?: SymbolInfo;
 }
 
 export interface ContextEntry {
@@ -558,7 +567,7 @@ export class Graph {
 
 	/** Shortest reference path from one symbol to another (breadth-first). */
 	trace(from: SymbolInfo, to: SymbolInfo, maxDepth = 6): TraceStep[] | undefined {
-		const prev = new Map<number, { id: number; line: number } | null>([[from.id, null]]);
+		const prev = new Map<number, TraceLink | null>([[from.id, null]]);
 		let frontier = [from.id];
 		const edges = this.db.prepare<{ target: number; line: number }, [number]>(
 			"SELECT target_id AS target, line FROM refs WHERE from_id = ? AND target_id IS NOT NULL AND kind != 'type'",
@@ -570,8 +579,8 @@ export class Graph {
 				for (const source of [id, ...this.memberIds(id)]) {
 					for (const edge of edges.all(source)) {
 						if (prev.has(edge.target)) continue;
-						prev.set(edge.target, { id, line: edge.line });
-						if (edge.target === to.id) return this.buildPath(prev, to.id);
+						prev.set(edge.target, { from: id, source, line: edge.line });
+						if (edge.target === to.id) return this.buildPath(prev, to);
 						next.push(edge.target);
 					}
 				}
@@ -1274,24 +1283,20 @@ export class Graph {
 			.map((s) => ({ ...s, exported: s.exported === 1 }));
 	}
 
-	private buildPath(prev: Map<number, { id: number; line: number } | null>, end: number): TraceStep[] {
-		const steps: { id: number; line: number | null }[] = [];
-		let current: number | undefined = end;
-		let line: number | null = null;
-		while (current !== undefined) {
-			const link = prev.get(current);
-			steps.unshift({ id: current, line });
-			line = link?.line ?? null;
-			current = link?.id;
+	private buildPath(prev: Map<number, TraceLink | null>, to: SymbolInfo): TraceStep[] | undefined {
+		const links: TraceLink[] = [];
+		for (let link = prev.get(to.id); link; link = prev.get(link.from)) links.push(link);
+
+		const ids = new Set(links.flatMap(({ from, source }) => [from, source]));
+		const symbols = new Map(this.byIds([...ids]).map((s) => [s.id, s]));
+		const steps: TraceStep[] = [{ symbol: to, line: null }];
+		for (const { from, source, line } of links) {
+			const symbol = symbols.get(from);
+			const referrer = symbols.get(source);
+			if (!symbol || !referrer) return undefined;
+			steps.push({ symbol, line, via: source === from ? undefined : referrer });
 		}
-		// Each step carries the line where it calls the next one.
-		const symbols = new Map(this.byIds(steps.map((s) => s.id)).map((s) => [s.id, s]));
-		const out: TraceStep[] = [];
-		for (let i = 0; i < steps.length; i++) {
-			const symbol = symbols.get(steps[i]?.id as number);
-			if (symbol) out.push({ symbol, line: i + 1 < steps.length ? (steps[i + 1]?.line ?? null) : null });
-		}
-		return out;
+		return steps.reverse();
 	}
 }
 

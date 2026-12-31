@@ -11,6 +11,12 @@ import { type Args, getTool } from "../src/tools";
 /** A small mixed repo exercising every resolution route the linker supports. */
 const FILES: Record<string, string> = {
 	"tsconfig.json": `{ "compilerOptions": { "baseUrl": ".", "paths": { "@lib/*": ["src/lib/*"] } } }`,
+	"src/parcel.ts": `export class Parcel {
+  weight() {
+${"    // An item in the parcel.\n".repeat(80)}    return 42;
+  }
+}
+export function parcelLabel() { return "${"x".repeat(4096)}"; }`,
 	"src/lib/db.ts": `
 		export class Database {
 			query(sql: string) { return sql; }
@@ -286,13 +292,47 @@ describe("queries", () => {
 		expect(names).toContain("App");
 	});
 
-	test("trace finds the call path", () => {
-		const from = project.graph.lookup("App").symbol;
+	test("trace includes the outbound line on a single hop", () => {
+		const from = project.graph.lookup("UserRepo.find").symbol;
 		const to = project.graph.lookup("Database.query").symbol;
 		if (!from || !to) throw new Error("missing symbols");
-		const path = project.graph.trace(from, to)?.map((s) => s.symbol.qualifiedName);
-		expect(path?.[0]).toBe("App");
-		expect(path?.at(-1)).toBe("Database.query");
+		expect(project.graph.trace(from, to)).toEqual([
+			{ symbol: from, line: 11 },
+			{ symbol: to, line: null },
+		]);
+	});
+
+	test("trace keeps each reference in its own file and stops at the destination", () => {
+		const from = project.graph.lookup("App").symbol;
+		const to = project.graph.lookup("openDatabase").symbol;
+		if (!from || !to) throw new Error("missing symbols");
+		const path = project.graph.trace(from, to)?.map(({ symbol, line }) => [symbol.qualifiedName, symbol.path, line]);
+		expect(path).toEqual([
+			["App", "src/app.tsx", 3],
+			["Profile", "src/app.tsx", 5],
+			["makeRepo", "src/repo.ts", 15],
+			["openDatabase", "src/lib/db.ts", null],
+		]);
+	});
+
+	test("trace shows reference locations only on outgoing steps", () => {
+		const lines = run("trace", { from: "App", to: "Database.query" }).split("\n");
+		expect(lines[1]).toContain("function App");
+		expect(lines[1]).toContain("→ next at src/app.tsx:3");
+		expect(lines.at(-1)).toContain("method Database.query");
+		expect(lines.at(-1)).not.toContain("→");
+	});
+
+	test("trace names the member contributing a class reference", () => {
+		const text = run("trace", { from: "UserRepo", to: "Database.query" });
+		expect(text).toContain("Static reference path from UserRepo to Database.query (1 hop(s))");
+		expect(text).toContain("via UserRepo.find at src/repo.ts:11");
+	});
+
+	test("trace reports a missing path", () => {
+		expect(run("trace", { from: "Database.query", to: "App" })).toBe(
+			"No reference path from Database.query to App within 6 hops.",
+		);
 	});
 
 	test("lookup accepts path:name and #id", () => {
@@ -343,6 +383,32 @@ describe("outline", () => {
 });
 
 describe("budgets", () => {
+	test("context accounts for every symbol even when the last source line cannot fit", () => {
+		const task = "parcel weight";
+		for (const includeCode of [true, false]) {
+			for (const maxTokens of [240, 650, 4000]) {
+				const text = run("context", { task, includeCode, maxTokens });
+				expect(text).toContain("3 symbol(s)");
+				expect(text.match(/^## .+$/gm)).toHaveLength(3);
+				expect(text).toContain("## class Parcel ");
+				expect(text).toContain("## method Parcel.weight ");
+				expect(text).toContain("## function parcelLabel ");
+				expect(estimateTokens(text)).toBeLessThanOrEqual(maxTokens);
+				if (includeCode && maxTokens === 650) expect(text).toMatch(/… lines \d+-\d+ not shown \(budget\)/);
+				if (includeCode && maxTokens === 4000) {
+					expect(text.split("x".repeat(4096))).toHaveLength(2);
+				} else {
+					expect(text).toContain("signature: export function parcelLabel()");
+					expect(text).not.toContain("x".repeat(32));
+				}
+			}
+		}
+		const tiny = run("context", { task, maxTokens: 90 });
+		expect(tiny.match(/^## .+$/gm)).toHaveLength(1);
+		expect(tiny).toContain("raise maxTokens");
+		expect(tiny).toContain("… and 2 more");
+	});
+
 	test("lists say what was cut and how to continue", () => {
 		const text = run("callers", { symbol: "Database.query", limit: 1 });
 		expect(text).toContain("… 1 more (showing 1–1 of 2); continue with offset=1");
