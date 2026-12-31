@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `spec review --base` works from a project in a subdirectory of the repository, such as a package in
+  a monorepo: it reads the baseline spec and bindings of the project, not files with the same names at
+  the repository root, and names changed files relative to the project, leaving out changes outside
+  it. Names with accents or other non-ASCII characters are no longer quoted and escaped. An index
+  above the project is not used, because its paths would name other files; the report asks to run
+  `astrograph init` in the project
+  ([#89](https://github.com/Chofito/astrograph/issues/89)).
 - `callers`, `impact` and `node` no longer leave ambiguous calls out without saying so
   ([#88](https://github.com/Chofito/astrograph/issues/88)). When a call with an unknown receiver
   may target the symbol or another with the same name, `callers` lists it apart with `path:line`
