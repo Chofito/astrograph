@@ -59,6 +59,10 @@ Use synthetic or public examples. Keep private source, transcripts and local pat
 
 ## Opening a pull request
 
+Read the [external review procedure](SECURITY.md#external-contributions). Forks and PRs from
+other accounts require the repository owner's approval for the reviewed revision. New commits
+require a fresh review. Maintainers use isolated GitHub-hosted CI to test external code.
+
 1. Branch from current `main`. Install dependencies with `bun install`.
 2. For a behavior change, exercise the acceptance criteria in `test/` and include at least
    one case that would catch the wrong implementation. Update the relevant docs and changelog.
