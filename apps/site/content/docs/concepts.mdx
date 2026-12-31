@@ -77,6 +77,10 @@ spec file with `astrograph spec validate <file>` — no source files, index, or 
   implicit non-JSON values (`yes`/`no`/`on`/`off`/`y`/`n`, `True`/`False`, `~`, empty values,
   unquoted dates/timestamps, `.inf`/`.nan`, and non-decimal/leading-zero/underscored numbers).
   Quote strings explicitly (`"14"`, `"yes"`, `"2026-12-18"`).
+- **Exact numbers:** Numbers are compared as 64-bit floats. In specs, bindings and evidence, a number
+  whose written decimal value would change when read is rejected: `9007199254740993`, `1e-400` or
+  `0.1000000000000000055`. Quote it as a string on both sides to compare every digit. Other spellings
+  of the same value (`1.0`, `1e2`, `-0`) and `0.1` are valid.
 - **No authored verdicts or expressions:** Authored specs reject runtime/verification fields
   (`verified`, `status`, `evidence`, `observed`, …) and expression or command fields (`expr`,
   `cel`, `when`, `command`, …). Validating a spec reports planned cases with no implementation
