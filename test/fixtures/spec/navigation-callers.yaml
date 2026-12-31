@@ -9,11 +9,11 @@ rules:
   - id: navigation.reexport-alias
     title: Re-exported alias callers resolve to the original declaration
     rationale: |
-      Approved in #20 (follow the file's import binding of a locally exported name) and #34 (use that
-      alias as a positive case and an unrelated same-named declaration as a negative control).
       When a barrel imports a symbol and re-exports it under an alias, callers using
       that alias must resolve to the original declaration. An unrelated declaration
       sharing the same bare name in another file must receive no such caller.
+      Approved in #20 (follow the file's import binding of a locally exported name) and #34 (use that
+      alias as a positive case and an unrelated same-named declaration as a negative control).
     operations:
       - navigation.callers
     examples:
