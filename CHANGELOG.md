@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `context` now shows a signature or reports an omission when a source block exceeds the
+  remaining token budget ([#40](https://github.com/Chofito/astrograph/issues/40)).
 - The agent skill and the MCP server instructions now say when grep is the better tool (literal
   text, string contents, CSS classes, config keys, concepts with no symbol name) and to switch to
   it when `search` or `context` returns nothing relevant, so agents stop spending a round trip on
