@@ -67,6 +67,7 @@ no fully exact path reaches it within the requested depth. `[external]` targets 
 the runtime.
 
 A call that may target the symbol or another with the same name is `ambiguous`: it is not one of
-the references, and `impact` does not follow it. `callers` lists such calls apart, and `impact`
-and `node` count them. Check them before changing the symbol. If a project has no `.astrograph/` index, tools say so and the agent should offer to
+the references, and no query follows it. `callers` lists such calls apart; `impact`, `node` and
+`affected` count them, and an empty `callees` or `trace` says when the starting symbol has some.
+Check them before changing the symbol or choosing which tests to skip. If a project has no `.astrograph/` index, tools say so and the agent should offer to
 run `astrograph init`.

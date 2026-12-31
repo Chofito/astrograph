@@ -25,10 +25,10 @@ a home or filesystem-root index. Run `astrograph init` in each checkout. Options
 | `search <query>` | `--kind`, `--lang`, `--limit`, `--offset` | Symbols whose name matches. |
 | `node <symbol>` | `--include-code` | One symbol: location, signature, members, reference counts, and how many ambiguous calls may target it. |
 | `callers <symbol>` | `--limit`, `--offset` | Code that calls, instantiates, extends, renders or (JS/TS) types with or reads the symbol, by file. Ambiguous calls that may target it are listed apart; `--offset` pages on into them. |
-| `callees <symbol>` | `--limit`, `--offset`, `--include-external` | What the symbol (or a class's members) calls. |
-| `impact <symbol>` | `--depth`, `--limit`, `--offset` | Everything that transitively depends on the symbol; entries reached only through `[inferred]` paths are tagged. Ambiguous calls to the symbol's name are counted, not traversed. |
-| `affected <files...>` | `--depth`, `--limit`, `--offset` | Deduplicated dependents, candidate tests, shared setup and fallbacks for changed files. |
-| `trace <from> <to>` | `--max-depth` | The shortest call path between two symbols. |
+| `callees <symbol>` | `--limit`, `--offset`, `--include-external` | What the symbol (or a class's members) calls. An empty answer says if ambiguous calls were left out. |
+| `impact <symbol>` | `--depth`, `--limit`, `--offset` | Everything that transitively depends on the symbol; entries reached only through `[inferred]` paths are tagged. Ambiguous calls to the symbol's name, or to a class's members, are counted, not traversed. |
+| `affected <files...>` | `--depth`, `--limit`, `--offset` | Deduplicated dependents, candidate tests, shared setup and fallbacks for changed files. Counts the ambiguous calls that may target them, without following them. |
+| `trace <from> <to>` | `--max-depth` | Finds the shortest reference path. If none is found, reports ambiguous calls at the starting symbol. |
 | `explore <terms…>` | `--max-files` | Source blocks for every matching symbol, grouped by file. |
 | `rules <target>` | `--spec`, `--bindings`, `--evidence`, `--kind`, `--resume`, `--item`, `--view cases\|logs\|code`, `--offset` | Approved rules for a rule ID, operation or mapped symbol, and what is contradicted or unverified (experimental). |
 | `files [dir]` | `--pattern`, `--format tree\|flat\|grouped`, `--max-depth` | Indexed files with symbol counts and parse errors. |

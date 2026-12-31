@@ -1,11 +1,13 @@
 import type {
 	AffectedResult,
+	AmbiguousCallees,
 	ContextEntry,
 	Edge,
 	ExploreFile,
 	FileInfo,
 	ImpactEntry,
 	Lookup,
+	PossibleCallerSummary,
 	PossibleCallers,
 	Resolution,
 	Status,
@@ -186,9 +188,43 @@ function edgeTag(edge: Edge): string {
 
 /** "3 call(s) named save have an unknown receiver": why these references have no target. */
 function ambiguousSubject(s: SymbolInfo, possible: PossibleCallers): string {
-	const noun = possible.calls === possible.total ? "call(s)" : "reference(s)";
+	const noun = ambiguousNoun(possible);
 	const why = s.parentId === null ? "match more than one declaration" : "have an unknown receiver";
 	return `${possible.total} ${noun} named ${s.name} ${why}`;
+}
+
+/** "call(s)" unless some of the references are something else. */
+function ambiguousNoun(left: { total: number; calls: number }): string {
+	return left.calls === left.total ? "call(s)" : "reference(s)";
+}
+
+/**
+ * The answer with the fullest wording that stays within the budget; the last, shortest one, when
+ * none does. `variants` go from fullest to shortest.
+ */
+function fitted<T>(variants: T[], maxTokens: number, render: (variant: T) => string): string {
+	let text = "";
+	for (const variant of variants) {
+		text = render(variant);
+		if (estimateTokens(text) <= maxTokens) break;
+	}
+	return text;
+}
+
+const NAMES_SHOWN = 3;
+
+/** "astrograph_callers #3 (save: 2), #8 (total: 1) (+2 more)". */
+function listWith({ targets }: PossibleCallerSummary): string {
+	const shown = targets.slice(0, NAMES_SHOWN).map((t) => `#${t.id} (${t.name}: ${t.count})`);
+	const more = targets.length > NAMES_SHOWN ? ` (+${targets.length - NAMES_SHOWN} more)` : "";
+	return `astrograph_callers ${shown.join(", ")}${more}`;
+}
+
+/** Why an empty `callees` or `trace` may be missing something, and where to look. */
+function ambiguousCalleesNote(s: SymbolInfo, left: AmbiguousCallees): string {
+	const more = left.names.length > NAMES_SHOWN ? `, +${left.names.length - NAMES_SHOWN} more` : "";
+	const names = `${left.names.slice(0, NAMES_SHOWN).join(", ")}${more}`;
+	return `${left.total} ${ambiguousNoun(left)} in ${s.qualifiedName} to ${left.names.length} name(s) (${names}) have an unknown target: several symbols share each name. astrograph_callees #${s.id} with includeExternal lists them, one line per name.`;
 }
 
 export function formatCallers(
@@ -279,11 +315,27 @@ function enclosing(edge: Edge): string {
 export function formatCallees(
 	lookup: Lookup & { symbol: SymbolInfo },
 	edges: Edge[],
+	/** Only asked for when `edges` is empty. */
+	ambiguous: AmbiguousCallees | undefined,
 	page: Page,
 	maxTokens: number,
 ): string {
 	const s = lookup.symbol;
 	const out = new Out(maxTokens);
+	if (edges.length === 0 && ambiguous?.total) {
+		const head = `No resolved reference from ${s.qualifiedName} to an indexed symbol.`;
+		const count = `${ambiguous.total} ambiguous ${ambiguousNoun(ambiguous)}`;
+		const variants = [
+			[head, ambiguousCalleesNote(s, ambiguous)],
+			[head, `${count} left out; raise maxTokens`],
+			[`${s.qualifiedName}: ${count}.`],
+		];
+		return fitted(variants, maxTokens, (lines) => {
+			const short = new Out(maxTokens).add(...lines);
+			alsoMatches(short, lookup);
+			return short.toString();
+		});
+	}
 	if (edges.length === 0) {
 		out.add(`${s.qualifiedName} references no indexed symbols.`);
 	} else {
@@ -313,16 +365,46 @@ export function formatImpact(
 	lookup: Lookup & { symbol: SymbolInfo },
 	entries: ImpactEntry[],
 	possible: PossibleCallers,
+	members: PossibleCallerSummary,
 	page: Page,
 	maxTokens: number,
 ): string {
 	const s = lookup.symbol;
-	const note = possible.total
-		? `${ambiguousSubject(s, possible)} and may also target this ${s.kind}; they are not traversed. List them with astrograph_callers #${s.id}.`
-		: "";
+	const own = possible.total
+		? [
+				`${ambiguousSubject(s, possible)} and may also target this ${s.kind}; they are not traversed. List them with astrograph_callers #${s.id}.`,
+			]
+		: [];
+	const render = (notes: string[]) => impactAnswer(lookup, entries, notes, page, maxTokens);
+	if (!members.total) return render(own);
+	const noun = ambiguousNoun(members);
+	const all = members.total + possible.total;
+	return fitted(
+		[
+			[
+				...own,
+				`${members.total} ${noun} with an unknown receiver may target a member of ${s.qualifiedName} (or a namesake); they are not traversed. List them: ${listWith(members)}`,
+			],
+			[...own, `${members.total} possible member ${noun} not traversed; raise maxTokens`],
+			[`+${all} ambiguous, not traversed.`],
+		],
+		maxTokens,
+		render,
+	);
+}
+
+function impactAnswer(
+	lookup: Lookup & { symbol: SymbolInfo },
+	entries: ImpactEntry[],
+	notes: string[],
+	page: Page,
+	maxTokens: number,
+): string {
+	const s = lookup.symbol;
+	const note = notes.join("\n");
 	if (entries.length === 0) {
 		const out = new Out(maxTokens);
-		if (note) out.add(`No resolved reference path leads to ${s.qualifiedName}.`, note);
+		if (note) out.add(`No resolved reference path leads to ${s.qualifiedName}.`, ...notes);
 		else out.add(`Nothing in the index depends on ${s.qualifiedName}.`);
 		alsoMatches(out, lookup);
 		return out.toString();
@@ -347,7 +429,7 @@ export function formatImpact(
 		(e) => `${e.depth === 1 ? "direct" : `depth ${e.depth}`}  ${e.symbol.path}`,
 	);
 	inferredNote(out, sorted.slice(page.offset, shown));
-	if (note) out.add(note);
+	out.add(...notes);
 	alsoMatches(out, lookup);
 	return out.toString();
 }
@@ -376,8 +458,39 @@ export function formatAffectedSummary(result: AffectedResult): string[] {
 	return lines;
 }
 
-export function formatAffected(result: AffectedResult, page: Page, maxTokens: number): string {
+export function formatAffected(
+	result: AffectedResult,
+	possible: PossibleCallerSummary,
+	page: Page,
+	maxTokens: number,
+): string {
+	const render = (note: string | undefined) => affectedAnswer(result, note, page, maxTokens);
+	if (!possible.total) return render(undefined);
+	const inTests = possible.inTests ? ` (${possible.inTests} in files with tests)` : "";
+	const total = `  possible callers: ${possible.total}`;
+	const count = `${total}${inTests}`;
+	// The total is never dropped; how to list them and how many are in tests are, when they do not fit.
+	return fitted(
+		[
+			`${count}, ambiguous: not counted or followed. List them: ${listWith(possible)}`,
+			`${count}; raise maxTokens`,
+			count,
+			total,
+		],
+		maxTokens,
+		render,
+	);
+}
+
+function affectedAnswer(
+	result: AffectedResult,
+	/** The line about ambiguous calls left out, if any. */
+	possible: string | undefined,
+	page: Page,
+	maxTokens: number,
+): string {
 	const out = new Out(maxTokens).add(...formatAffectedSummary(result));
+	if (possible) out.add(possible);
 
 	type Row = { section: string; text: string };
 	const rows: Row[] = [];
@@ -437,7 +550,7 @@ export function formatAffected(result: AffectedResult, page: Page, maxTokens: nu
 		if (result.files.length > 0) {
 			out.add(
 				"",
-				"No static references found for the indexed file(s). No static path does not imply tests can be skipped.",
+				`No ${possible ? "resolved static reference" : "static references"} found for the indexed file(s). No static path does not imply tests can be skipped.`,
 			);
 		}
 		return out.toString();
@@ -458,9 +571,15 @@ export function formatTrace(
 	from: SymbolInfo,
 	to: SymbolInfo,
 	steps: TraceStep[] | undefined,
+	/** Only asked for when there is no path. */
+	ambiguous: AmbiguousCallees | undefined,
 	maxDepth: number,
 ): string {
-	if (!steps) return `No reference path from ${from.qualifiedName} to ${to.qualifiedName} within ${maxDepth} hops.`;
+	if (!steps) {
+		const none = `path from ${from.qualifiedName} to ${to.qualifiedName} within ${maxDepth} hops.`;
+		if (!ambiguous?.total) return `No reference ${none}`;
+		return `No resolved reference ${none}\n${ambiguousCalleesNote(from, ambiguous)}`;
+	}
 	const lines = [`Path from ${from.qualifiedName} to ${to.qualifiedName} (${steps.length - 1} hop(s)):`];
 	steps.forEach((step, i) => {
 		const at = step.line !== null ? `  → next at line ${step.line}` : "";

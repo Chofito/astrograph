@@ -139,10 +139,11 @@ the name, a call that starts at a package import or a runtime global (`z.string(
 `external`, and anything else is `unresolved`. `astrograph status` shows how much of the project
 resolved.
 
-An `ambiguous` call has no target, so it is never counted as a reference or followed by `impact`.
-`callers` lists the ones that may target the symbol apart from its references, and `impact` and
-`node` say how many there are. These cover the symbol's own name: for calls that may target a
-method of a class, ask about that method.
+An `ambiguous` call has no target, so it is never counted as a reference or followed by any query.
+`callers` lists the ones that may target the symbol apart from its references; `impact`, `node` and
+`affected` say how many there are, and an empty `callees` or `trace` says when the starting symbol
+has some. `callers` and `node` on a class cover its own name: for calls that may target one of its
+methods, ask `impact` on the class or `callers` on the method.
 
 ## Specs (experimental)
 
