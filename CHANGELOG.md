@@ -10,6 +10,17 @@
 - A `__proto__` key in a spec, bindings or evidence file is now kept and compared like any other
   key, and rejected where unknown fields are. It used to be dropped, so different values could
   `pass`. Spec revisions change only for documents that contain that key.
+- `spec review` finds the baseline spec and bindings when the project, spec or bindings path goes
+  through a symbolic link, such as a project under `/tmp` on macOS. Before, `--base` reported the
+  baseline as missing and `--base-dir` could read the proposed files as the baseline. A spec or
+  bindings file outside the project is now an error that points to `--base-spec` or
+  `--base-bindings` ([#84](https://github.com/Chofito/astrograph/issues/84)).
+- `impact` now tags entries reachable only through inferred paths with `[inferred]` and prints the
+  explanatory note when a tag appears on the page ([#78](https://github.com/Chofito/astrograph/issues/78)).
+- `explore` now accounts for skipped symbols and preserves file headers when a source block
+  exceeds the remaining token budget, and `node --include-code` stays within `maxTokens` and
+  names the omitted lines when the first source line does not fit
+  ([#79](https://github.com/Chofito/astrograph/issues/79)).
 
 ## 0.2.3 — 2026-12-31
 

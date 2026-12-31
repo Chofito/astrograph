@@ -134,10 +134,11 @@ gitignore-style patterns. Files larger than `maxFileSize` bytes (default 512 KB)
 
 What it does **not** do: full type inference. A call on a value whose type is never written down
 (`const repo = makeRepo()` where `makeRepo` has no return type) is matched by method name only
-when that name is unique in the project (tagged `inferred`), or reported as `ambiguous` when several
-methods share it. When no project method has the name, a call that starts at a package import or a
-runtime global (`z.string().min()`) is `external`, and anything else is `unresolved`.
-`astrograph status` shows how much of the project resolved.
+when that name is unique in the project (tagged `inferred` in `callers`, `callees`, `impact` and
+`affected`), or reported as `ambiguous` when several methods share it. When no project method has
+the name, a call that starts at a package import or a runtime global (`z.string().min()`) is
+`external`, and anything else is `unresolved`. `astrograph status` shows how much of the project
+resolved.
 
 ## Specs (experimental)
 
@@ -281,6 +282,9 @@ astrograph spec review specs/rooms.yaml \
   --evidence observations.json \
   --doc DECISIONS.md
 ```
+
+The spec and bindings must be inside the project (`--path`) once symbolic links are followed, unless
+`--base-spec` or `--base-bindings` names the baseline file.
 
 The report is bounded by `--max-tokens` (default `3000`) and grouped by rule and operation:
 
