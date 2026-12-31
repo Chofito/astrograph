@@ -9,6 +9,10 @@
   read, or that Git has behind a link or a submodule; before, such bindings were ignored. Names with
   `[`, `*` or `?` work, and Git errors no longer print a stack trace
   ([#91](https://github.com/Chofito/astrograph/issues/91)).
+- New `spec render <file>` prints the rules of a spec as Markdown: ID, title, reason, operations and a
+  table with the input and expected result of each example. `--compare <markdown-file>` checks a saved
+  copy without changing it, exits 1 when it differs and names the rule, case and column
+  ([#32](https://github.com/Chofito/astrograph/issues/32)).
 - `affected`, `trace`, `callees` and `impact` on a class no longer leave ambiguous calls out without
   saying so ([#99](https://github.com/Chofito/astrograph/issues/99)). `affected` counts the possible
   callers of the changed files, and how many are in files with tests. `trace` and `callees` report

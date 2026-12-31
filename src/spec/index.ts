@@ -44,6 +44,7 @@ export {
 	validateEvidenceSemantics,
 	validateEvidenceSource,
 } from "./evidence";
+export { compareRules, renderRules, type ViewDifference } from "./markdown";
 export {
 	type BindingReviewStatus,
 	type CaseReview,
