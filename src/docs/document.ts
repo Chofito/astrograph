@@ -27,6 +27,13 @@ export function dropIndent(line: string): string {
 	return line.replace(/^[ \t]+/, "");
 }
 
+/** At most `max` characters, with `…` if it was longer. Never half an emoji. */
+export function shorten(text: string, max: number): string {
+	if (text.length <= max) return text;
+	const cut = text.slice(0, Math.max(0, max - 1));
+	return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
+}
+
 /** Drops trailing `chars`. A regex anchored only at the end is quadratic on long runs. */
 export function dropEnd(text: string, chars: string): string {
 	let end = text.length;

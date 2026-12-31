@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { type Document, DocumentsError } from "./document";
+import { type Document, DocumentsError, shorten } from "./document";
 import { type Block, splitMarkdown } from "./markdown";
 import { termsOf, wordsOf } from "./words";
 import type { WorkingTree } from "./worktree";
@@ -56,6 +56,9 @@ export function searchDocuments(tree: WorkingTree, queries: string[], path = "")
 		.normalize(path || ".")
 		.replace(/\/+$/, "")
 		.replace(/^\.$/, "");
+	if (posix.isAbsolute(within || path) || /^\.\.(?:\/|$)/.test(within)) {
+		throw new DocumentsError(`\`in\` is a path inside the project, relative to its root, not "${shorten(path, 80)}"`);
+	}
 	const paths = tree.paths.filter((path) => !within || path === within || path.startsWith(`${within}/`));
 
 	const ids = new Map<string, number>();

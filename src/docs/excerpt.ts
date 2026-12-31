@@ -1,3 +1,5 @@
+import { shorten } from "./document";
+
 /** Longer lines are shown in pieces: a decision or a paragraph is often a single line. */
 const PIECE = 160;
 
@@ -18,7 +20,8 @@ export interface Excerpt {
 
 /**
  * Lines `start` to `end`, or the parts of them that fit in `room` characters: the beginning, which often
- * is the title, then what weighs most, then what follows the beginning. The beginning is always there.
+ * is the title, then what weighs most, then what follows the beginning. Empty if not even a part of the
+ * beginning fits.
  */
 export function excerpt(
 	lines: readonly string[],
@@ -39,15 +42,25 @@ export function excerpt(
 
 	const [first, ...rest] = pieces.map((piece) => ({ piece, weight: weigh(piece.text) }));
 	const matching = rest.filter(({ weight }) => weight > 0).sort((a, b) => b.weight - a.weight);
-	const shown = new Set<Piece>();
+	const total = end - start + 1;
+	const unit = total === 1 ? "line" : "lines";
+	const beginning = first?.piece as Piece;
+	const fits = room - width - 4; // The number of the line and the mark of what is missing.
+	if (fits < 1) return { text: "", cut: `0 of ${total} ${unit}` };
+	if (beginning.text.length > fits) {
+		const text = shorten(beginning.text, fits + 1).slice(0, -1);
+		const part = { ...beginning, text, endsLine: false };
+		return { text: render([part], width, true), cut: `${total === 1 ? "part of 1" : `1 of ${total}`} ${unit}` };
+	}
+
+	const shown = new Set([beginning]);
 	// As if each piece had its own line and a gap before it, which is the most that it can take.
 	const cost = ({ text }: Piece) => text.length + width + 8;
-	let left = room;
+	let left = fits - beginning.text.length;
 	const show = (piece: Piece) => {
 		shown.add(piece);
 		left -= cost(piece);
 	};
-	if (first) show(first.piece);
 	for (const { piece } of matching) if (cost(piece) <= left) show(piece);
 	for (const { piece } of rest) {
 		if (shown.has(piece)) continue;
@@ -55,10 +68,9 @@ export function excerpt(
 		show(piece);
 	}
 	const kept = pieces.filter((piece) => shown.has(piece));
-	const total = end - start + 1;
-	const complete = new Set(kept.map(({ line }) => line)).size;
-	const count = complete < total ? `${complete} of ${total}` : `part of ${total}`;
-	return { text: render(kept, width), cut: `${count} ${total === 1 ? "line" : "lines"}` };
+	const lineCount = new Set(kept.map(({ line }) => line)).size;
+	const count = lineCount < total ? `${lineCount} of ${total}` : `part of ${total}`;
+	return { text: render(kept, width, kept.at(-1) !== pieces.at(-1)), cut: `${count} ${unit}` };
 }
 
 /** Cuts between words, or inside one that is longer than a piece. */
@@ -77,7 +89,8 @@ function split(text: string, line: number): Piece[] {
 	return pieces;
 }
 
-function render(pieces: Piece[], width: number): string {
+/** `more`: text is missing after the last piece. */
+function render(pieces: Piece[], width: number, more = false): string {
 	let out = "";
 	let last: Piece | undefined;
 	for (const piece of pieces) {
@@ -91,5 +104,5 @@ function render(pieces: Piece[], width: number): string {
 		}
 		last = piece;
 	}
-	return last?.endsLine === false ? `${out} …` : out;
+	return more ? `${out}${last?.endsLine ? "\n…" : " …"}` : out;
 }

@@ -11,7 +11,7 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 *Why:* these are the choices that the entry about word search left open.
 
 - **`after=5-f95c2fb3` instead of `offset=5`.** Nothing is stored between two calls, and an edit can move
-  results from one page to the other. `after` has the number of results shown and a digest of their text. If they are
+  results from one page to the other. `after` has the number of results shown and a digest of their headings and text. If they are
   still the first ones, the next page neither skips nor repeats. If not, the answer says so and starts
   again. An edit that does not change them is not announced, because it does no harm. A digest of all
   the documents would be simpler to explain, but would restart after every unrelated edit.

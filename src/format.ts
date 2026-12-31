@@ -16,7 +16,7 @@ import type {
 	TraceStep,
 } from "./core";
 import { cite, formatCitation, spanDigest } from "./docs/citation";
-import { DocumentsError } from "./docs/document";
+import { DocumentsError, shorten } from "./docs/document";
 import { excerpt } from "./docs/excerpt";
 import type { DocumentHit, DocumentSearch } from "./docs/search";
 
@@ -792,8 +792,8 @@ export function formatStatus(status: Status): string {
 
 /** What the header and the notes may take, with some room for a result. */
 const MIN_DOCUMENTS_BUDGET = 200;
-/** Below this, the place and the citation of a result leave no room for its text. */
-const MIN_HIT_TOKENS = 100;
+/** Characters of text that make a result useful. With less room it waits for the next page. */
+const MIN_EXCERPT = 160;
 const MAX_HEADINGS = 120;
 
 export function formatDocuments(
@@ -807,7 +807,7 @@ export function formatDocuments(
 	const { hits, within, tracked, candidates } = search;
 	const token = page.after === undefined ? undefined : /^([1-9]\d{0,8})-[0-9a-f]{8}$/.exec(page.after);
 	if (token === null) throw new DocumentsError(`"${page.after}" does not continue a list; copy \`after\` from its end`);
-	const place = within ? ` in \`${within}\`` : "";
+	const place = within ? ` in \`${shorten(within, 80)}\`` : "";
 	if (candidates === 0) {
 		const elsewhere = tracked > 0 ? `; there are ${tracked} elsewhere in the project` : "";
 		return `No tracked Markdown or MDX file${place}${elsewhere}.`;
@@ -830,6 +830,11 @@ export function formatDocuments(
 		const unchanged = offset <= hits.length && page.after === (offset ? continuation(hits, offset) : undefined);
 		if (!unchanged) out.add("The results before this page changed since the last call, so the list starts again:");
 		const start = unchanged ? offset : 0;
+		if (start === hits.length) {
+			out.add(`All ${start} matching blocks were already shown; there are no more.`);
+			if (note) out.add(note);
+			return out.toString();
+		}
 		const sources = new Set(hits.map(({ document }) => document.id)).size;
 		out.add(`${hits.length} block${hits.length === 1 ? "" : "s"} in ${documents(sources)}${place}, best first:`);
 		let number = start;
@@ -840,9 +845,11 @@ export function formatDocuments(
 			{ offset: start, limit: page.limit, next: (shown) => `after=${continuation(hits, shown)}` },
 			(hit) => {
 				// What a short block leaves goes to the ones after it.
-				const share = Math.max(MIN_HIT_TOKENS, Math.floor(out.left / (last - number)));
+				const share = Math.floor(out.left / (last - number)) - 1;
+				// The first one is cut as much as needed: on the next page it would have no more room.
+				const most = number === start ? out.left - 1 : Number.POSITIVE_INFINITY;
 				number++;
-				return documentHit(number, hit, Math.min(share, out.left) - 1, search.weigh);
+				return documentHit(number, hit, share * 4, most * 4, search.weigh);
 			},
 		);
 	}
@@ -850,28 +857,52 @@ export function formatDocuments(
 	return out.toString();
 }
 
-/** Where a result is, its citation, and what fits of its text. */
-function documentHit(number: number, hit: DocumentHit, maxTokens: number, weigh: (text: string) => number): string {
+/**
+ * Where a result is, its citation, and what fits of its text in `share` characters. A long path takes
+ * more than its share, up to `most`, so that some text is shown.
+ */
+function documentHit(
+	number: number,
+	hit: DocumentHit,
+	share: number,
+	most: number,
+	weigh: (text: string) => number,
+): string {
 	const { document, block } = hit;
 	const { start, end } = block;
-	const lines = start === end ? `${start}` : `${start}-${end}`;
+	const place = `${number}. ${document.id}:${start === end ? start : `${start}-${end}`}`;
+	const citation = formatCitation(cite(document, block));
+	const total = end - start + 1;
+	// The longest note there can be, "part of 1 line" or "11 of 12 lines", and two line breaks.
+	const cutNote = `  [cut: ${total} part of ${total} lines]`.length;
+	const fixed = place.length + citation.length + cutNote + 2;
+	const free = Math.min(most, Math.max(share, fixed + MAX_HEADINGS + MIN_EXCERPT)) - fixed;
+
 	const headings = hit.headings.map((heading) => heading.replace(/\s+/g, " ").trim());
 	let above = headings.join(" > ");
-	if (above.length > MAX_HEADINGS) above = `… > ${headings.at(-1)}`;
-	if (above.length > MAX_HEADINGS) above = `${above.slice(0, MAX_HEADINGS)}…`;
-	const place = `${number}. ${document.id}:${lines}${above && `  ${above}`}`;
-	const citation = formatCitation(cite(document, block));
-	const cutNote = `  [cut: ${end - start + 1} of ${end - start + 1} lines]`.length;
-	const room = maxTokens * 4 - place.length - citation.length - cutNote - 2;
-	const { text, cut } = excerpt(document.lines, start, end, room, weigh);
-	return `${place}${cut ? `  [cut: ${cut}]` : ""}\n${citation}\n${text}`;
+	if (headings.length > 1 && above.length > MAX_HEADINGS) above = `… > ${headings.at(-1)}`;
+	const forHeadings = Math.min(MAX_HEADINGS, Math.floor(free / 2) - 2);
+	above = above && forHeadings > 1 ? `  ${shorten(above, forHeadings)}` : "";
+	const { text, cut } = excerpt(document.lines, start, end, free - above.length, weigh);
+	return `${place}${above}${cut ? `  [cut: ${cut}]` : ""}\n${citation}${text && `\n${text}`}`;
 }
 
-/** The number of results already shown and a digest of them: if they are still the first, nothing is skipped or repeated. */
+/**
+ * The number of results already shown and a digest of them: if they are still the first, nothing is
+ * skipped or repeated. Blocks with the same headings and text are told apart by how many there are, not by
+ * their lines, which move with any edit above.
+ */
 function continuation(hits: DocumentHit[], shown: number): string {
+	const context = ({ document, headings }: DocumentHit) => JSON.stringify([document.id, headings]);
+	const digest = ({ document, block }: DocumentHit) => spanDigest(document.lines, block.start, block.end).digest;
+	const twins = new Map(hits.slice(0, shown).map((hit) => [context(hit), new Map<string, number>()]));
+	for (const hit of hits) {
+		const counts = twins.get(context(hit));
+		if (counts) counts.set(digest(hit), (counts.get(digest(hit)) ?? 0) + 1);
+	}
 	const hash = createHash("sha256");
-	for (const { document, block } of hits.slice(0, shown)) {
-		hash.update(`${document.id}\0${spanDigest(document.lines, block.start, block.end).digest}\n`);
+	for (const hit of hits.slice(0, shown)) {
+		hash.update(JSON.stringify([context(hit), digest(hit), twins.get(context(hit))?.get(digest(hit))]));
 	}
 	return `${shown}-${hash.digest("hex").slice(0, 8)}`;
 }

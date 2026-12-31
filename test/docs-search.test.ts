@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { Project } from "../src/core";
 import { parseCitation, spanDigest } from "../src/docs/citation";
 import { toLines } from "../src/docs/document";
 import { excerpt } from "../src/docs/excerpt";
@@ -53,6 +54,12 @@ function repository(files: Record<string, string>): string {
 	write(root, files);
 	git(root, "add", "-A");
 	return root;
+}
+
+async function initialized(root: string): Promise<Project> {
+	const project = Project.open(root, { create: true });
+	await project.sync();
+	return project;
 }
 
 const docs = (root: string, args: Args): string => {
@@ -139,6 +146,10 @@ describe("search", () => {
 		expect(docs(root, { queries: ["turnover"], in: "src" })).toMatch(
 			/No tracked Markdown or MDX file.*`src`.*3 elsewhere/,
 		);
+		for (const outside of ["/", "//", root, "..", "../docs", "docs/../../docs"]) {
+			expect(() => within(outside), outside).toThrow("inside the project");
+		}
+		expect(within("docs/../docs")).toEqual(["docs/a.md:1"]);
 	});
 
 	test("long words and long lines do not slow it down", () => {
@@ -199,6 +210,25 @@ describe("excerpts and citations", () => {
 		expect(answer.match(/\[cut: part of 1 line\]/g)).toHaveLength(3);
 	});
 
+	test("an excerpt is cut only if something is missing, and marks each gap, also the last", () => {
+		const text = "x".repeat(95);
+		expect(excerpt([text], 1, 1, 98, () => 1)).toEqual({ text: `1│ ${text}` });
+		for (let room = 0; room < 98; room++) {
+			const { text: shown, cut } = excerpt([text], 1, 1, room, () => 1);
+			expect(shown.length).toBeLessThanOrEqual(room);
+			expect(cut).toBe(shown ? "part of 1 line" : "0 of 1 line");
+			if (shown) expect(shown).toMatch(/^1│ x+ …$/);
+		}
+		const lines = Array.from({ length: 12 }, (_, i) => `Line ${i + 1} of the rule.`);
+		lines[11] = "Except on Sundays.";
+		for (let room = 30; room < 260; room++) {
+			const { text: shown, cut } = excerpt(lines, 1, 12, room, () => 0);
+			expect(shown.length).toBeLessThanOrEqual(room);
+			expect(cut !== undefined).toBe(!shown.includes("Sundays."));
+			expect(/…$/.test(shown)).toBe(cut !== undefined);
+		}
+	});
+
 	test("a cut does not break an emoji", () => {
 		for (let before = 155; before <= 165; before++) {
 			const { text, cut } = excerpt([`${"x".repeat(before)}${"🏨".repeat(200)}`], 1, 1, 200, () => 0);
@@ -223,6 +253,34 @@ describe("excerpts and citations", () => {
 		const again = docs(root, { queries: ["turnover"] });
 		expect(again).toContain("20 minutes");
 		expect(citations(again)[0]).not.toBe(citation);
+	});
+
+	test("a long path, heading or folder never hides a result that fits, nor exceeds the budget", () => {
+		const path = `${"a-long-folder-name/".repeat(9)}a.md`;
+		const line = "The turnover is fifteen minutes and the text goes on for a while. ".repeat(20);
+		const root = repository({ "b.md": `# ${"Long heading ".repeat(60)}\n\n${line}\n`, [path]: `${line}\n` });
+		for (let maxTokens = 200; maxTokens < 400; maxTokens += 3) {
+			for (const within of ["b.md", path]) {
+				const answer = docs(root, { queries: ["turnover"], in: within, maxTokens });
+				expect(places(answer), `${maxTokens}`).toEqual([`${within}:${within === path ? 1 : 3}`]);
+				expect(answer).toContain("[cut: ");
+				expect(estimateTokens(answer)).toBeLessThanOrEqual(maxTokens);
+			}
+		}
+		const deep = docs(root, { queries: ["turnover"], in: "a/".repeat(500), maxTokens: 200 });
+		expect(deep).toContain("2 elsewhere");
+		expect(estimateTokens(deep)).toBeLessThanOrEqual(200);
+	});
+
+	test("a long heading is cut without breaking an emoji or claiming that others are missing", () => {
+		for (let before = 110; before < 130; before++) {
+			const heading = `${"x".repeat(before)}${"🏨".repeat(30)}`;
+			const root = repository({ "a.md": `# ${heading}\n\nTurnover.\n\n## Under\n\nOther.\n` });
+			const answer = docs(root, { queries: ["turnover"] });
+			expect(answer.isWellFormed()).toBe(true);
+			expect(answer).toMatch(/^1\. a\.md:3 {2}x+(?:🏨)*…$/mu);
+			expect(docs(root, { queries: ["other"] })).toContain("a.md:7  … > Under\n");
+		}
 	});
 
 	test("the answer stays within every budget", () => {
@@ -289,6 +347,46 @@ describe("paging", () => {
 		for (const bad of ["3", "3-xyz", "0-00000000", "offset"]) {
 			expect(() => docs(root, { ...args, after: bad })).toThrow("copy `after`");
 		}
+	});
+});
+
+describe("paging after the documents changed", () => {
+	const page = (root: string, after?: string) =>
+		docs(root, { queries: ["turnover"], limit: 1, ...(after ? { after } : {}) });
+
+	test("says that everything was shown when nothing is left", () => {
+		const root = repository({ "a.md": "Turnover one.\n\nTurnover two.\n\nTurnover three.\n" });
+		const after = next(docs(root, { queries: ["turnover"], limit: 2 })) as string;
+		write(root, { "a.md": "Turnover one.\n\nTurnover two.\n" });
+		expect(docs(root, { queries: ["turnover"], limit: 2, after })).toBe(
+			"All 2 matching blocks were already shown; there are no more.",
+		);
+	});
+
+	test("a deleted twin does not hide the other one", () => {
+		const under = (...headings: string[]) => headings.map((h) => `# ${h}\n\nSame turnover rule.\n`).join("\n");
+		const other = "\n# Policy C\n\nOther turnover text.\n";
+		for (const [before, now] of [
+			[under("Policy A", "Policy B"), under("Policy B")],
+			// Also under the same heading, where only their number tells.
+			[under("Policy", "Policy"), under("Policy")],
+		] as const) {
+			const root = repository({ "a.md": before + other });
+			const after = next(page(root));
+			write(root, { "a.md": now + other });
+			expect(page(root, after)).toMatch(/starts again[\s\S]*Same turnover rule/);
+		}
+	});
+
+	test("a changed heading above a shown block restarts, lines that only move do not", () => {
+		const text = "# Agreed\n\nTurnover rule.\n\n# Agreed\n\nTurnover rule.\n\nTurnover end of day.\n";
+		const root = repository({ "a.md": text });
+		const after = next(page(root));
+		write(root, { "a.md": `Intro.\n\n${text}` });
+		expect(page(root, after)).toMatch(/^2\. a\.md:9 /m);
+		expect(page(root, after)).not.toContain("starts again");
+		write(root, { "a.md": text.replace("Agreed", "Rejected") });
+		expect(page(root, after)).toContain("starts again");
 	});
 });
 
@@ -366,7 +464,10 @@ describe("answers without results", () => {
 describe("real interfaces", () => {
 	const cli = (cwd: string, ...args: string[]) => cliAt(process.env.HOME ?? "", cwd, ...args);
 	const cliAt = (home: string, cwd: string, ...args: string[]) => {
-		const run = Bun.spawnSync(["bun", BIN, "docs", ...args], { cwd, env: { ...process.env, HOME: home } });
+		const run = Bun.spawnSync(["bun", BIN, "docs", ...args], {
+			cwd,
+			env: { ...process.env, HOME: home, NO_COLOR: "1", FORCE_COLOR: undefined },
+		});
 		return { code: run.exitCode, out: run.stdout.toString().trimEnd(), err: run.stderr.toString() };
 	};
 
@@ -427,5 +528,30 @@ describe("real interfaces", () => {
 		const root = repository({ "a.md": "x\n" });
 		expect(cli(root, ..."one two three four five six".split(" ")).err).toMatch(/^error: .*at most 5.*quotes[^\n]*\n$/);
 		expect(cli(root, "--help").out).toContain("--in <string>");
+	});
+
+	test("reads the checkout it is in, as the rule project.checkout-boundary says for queries", async () => {
+		const outer = repository({ "outer.md": "Zebra.\n", "src/deep/a.ts": "export {};\n" });
+		git(outer, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x");
+		(await initialized(outer)).close();
+		git(outer, "worktree", "add", "-q", "--detach", "worktree");
+		write(join(outer, "worktree"), { "outer.md": "Zebra of the worktree.\n" });
+		const nested = join(outer, "nested");
+		write(nested, { "inner.md": "Zebra.\n", "docs/deep/inner.md": "Zebra.\n" });
+		git(nested, "init", "-q");
+		git(nested, "add", "-A");
+
+		const search = (cwd: string, ...more: string[]) => cli(join(outer, cwd), "zebra", ...more).out;
+		for (const cwd of ["nested", "nested/docs/deep"]) {
+			expect(places(search(cwd)), cwd).toEqual(["docs/deep/inner.md:1", "inner.md:1"]);
+		}
+		for (const cwd of ["worktree", "worktree/src/deep"]) {
+			expect(places(search(cwd)), cwd).toEqual(["outer.md:1"]);
+			expect(search(cwd), cwd).toContain("Zebra of the worktree.");
+		}
+		for (const answer of [search("."), search("src/deep"), search("nested", "--path", outer)]) {
+			expect(places(answer)).toEqual(["outer.md:1"]);
+			expect(answer).not.toContain("of the worktree");
+		}
 	});
 });
