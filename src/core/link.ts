@@ -230,7 +230,7 @@ class Linker {
 			}
 			if (GLOBALS.has(name)) return shadowed ? unresolved() : external();
 			// Without imports the file is a script: globals may live anywhere.
-			return this.orExternal(ref, this.imports.has(ref.file_id) ? unresolved() : this.byNameFallback(name, kinds));
+			return this.orExternal(ref, this.imports.has(ref.file_id) ? unresolved() : this.nameFallback(name, ref.kind));
 		}
 
 		const field = /^this\.([\w$]+)$/.exec(receiver);
@@ -470,17 +470,13 @@ class Linker {
 
 	/** `obj.name()` with an unknown receiver: only trust a unique project-wide method name. */
 	private memberFallback(name: string): Outcome {
-		const candidates = (this.byName.get(name) ?? []).filter((id) => {
-			const s = this.symbols.get(id);
-			return s !== undefined && s.parent_id !== null && MEMBER_KINDS.has(s.kind);
-		});
-		return fallback(candidates);
+		return this.nameFallback(name, null);
 	}
 
-	private byNameFallback(name: string, kinds: Set<string>): Outcome {
+	private nameFallback(name: string, bareKind: string | null): Outcome {
 		const candidates = (this.byName.get(name) ?? []).filter((id) => {
 			const s = this.symbols.get(id);
-			return s !== undefined && s.parent_id === null && kinds.has(s.kind);
+			return s !== undefined && isNameCandidate(s.kind, s.parent_id !== null, bareKind);
 		});
 		return fallback(candidates);
 	}
@@ -494,6 +490,16 @@ class Linker {
 		if (!kinds) return ids[0];
 		return ids.find((id) => kinds.has(this.symbols.get(id)?.kind ?? ""));
 	}
+}
+
+/**
+ * Whether a match by name alone counts a symbol. A reference with a receiver (`bareKind` null) may
+ * reach any member of that name; a bare one only a top-level declaration that its kind fits. Queries
+ * about ambiguous references ask the same question.
+ */
+export function isNameCandidate(kind: string, isMember: boolean, bareKind: string | null): boolean {
+	if (bareKind === null) return isMember && MEMBER_KINDS.has(kind);
+	return !isMember && kindsFor(bareKind).has(kind);
 }
 
 function kindsFor(refKind: string): Set<string> {

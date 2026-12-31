@@ -7,6 +7,13 @@
   the repository root, and names changed files relative to the project, leaving out changes outside
   it. Names with accents or other non-ASCII characters are no longer quoted and escaped
   ([#89](https://github.com/Chofito/astrograph/issues/89)).
+- `callers`, `impact` and `node` no longer leave ambiguous calls out without saying so
+  ([#88](https://github.com/Chofito/astrograph/issues/88)). When a call with an unknown receiver
+  may target the symbol or another with the same name, `callers` lists it apart with `path:line`
+  (`offset` pages on into that list), and `impact` and `node` give the count. They are never added
+  to the references or to the `impact` traversal. The index is rebuilt once after upgrading.
+- When the budget is too small for a single entry, a list asks for more `maxTokens` and no longer
+  offers to continue with the same `offset`.
 - A sync that stops halfway, for example because an agent session is closed, no longer leaves an
   index that reports missing references as "Nothing in the index references" for good. The next
   sync finishes the work, also on indexes that 0.2.3 left that way. Sessions that sync the same
