@@ -654,3 +654,90 @@ export function importBookings(raw: string) {
 		}
 	});
 });
+
+describe("change review — paths through symbolic links", () => {
+	const spec = "specs/rooms.yaml";
+	const bindings = "specs/rooms.bindings.yaml";
+
+	function createLinkedRepo() {
+		const real = createProjectDir("link-repo", BASELINE_FILES);
+		runGit(real, ["init", "-q"]);
+		runGit(real, ["add", "-A"]);
+		runGit(real, ["commit", "-q", "-m", "base"]);
+		const link = `${real}-link`;
+		symlinkSync(real, link);
+		const specsLink = `${real}-specs-link`;
+		symlinkSync(join(real, "specs"), specsLink);
+		return { real, link, specsLink };
+	}
+
+	async function review(cwd: string, specArg: string, bindingsArg: string, rest: string[]) {
+		const res = await runSpec(["review", specArg, "--bindings", bindingsArg, ...rest], { cwd }).catch(
+			(error: Error) => ({ exitCode: 1, stdout: "", stderr: error.message }),
+		);
+		const text = Bun.stripANSI(res.stdout + res.stderr);
+		return { exitCode: res.exitCode, text };
+	}
+
+	for (const mode of ["--base", "--base-dir"] as const) {
+		test(`CLI spec review ${mode} gives the same report through a link`, async () => {
+			const { real, link, specsLink } = createLinkedRepo();
+			const baseline = mode === "--base" ? "HEAD" : createProjectDir("link-base", BASELINE_FILES);
+			// A changed rule and binding show whether the baseline files were really read.
+			writeFileSync(join(real, spec), BASELINE_SPEC.replace("gapMinutes: 14", "gapMinutes: 13"));
+			writeFileSync(join(real, bindings), BASELINE_BINDINGS.replace("uniqueRescheduleSlot", "missing"));
+			// --base indexes its own extraction; directories only use an index they already have.
+			for (const dir of mode === "--base" ? [real] : [real, baseline]) {
+				const project = Project.open(dir, { create: true });
+				await project.sync();
+				project.close();
+			}
+			const run = async (specArg: string, bindingsArg: string, path: string) => {
+				const res = await review(real, specArg, bindingsArg, [mode, baseline, "--path", path]);
+				// The report names its inputs as they were typed.
+				const text = res.text.replaceAll(link, real).replaceAll(specsLink, join(real, "specs"));
+				return { exitCode: res.exitCode, text };
+			};
+			const plain = await run(join(real, spec), join(real, bindings), real);
+			expect(plain.exitCode).toBe(0);
+			expect(plain.text).toContain("uniqueRescheduleSlot");
+
+			expect(await run(join(real, spec), join(real, bindings), link)).toEqual(plain);
+			expect(await run(join(link, spec), join(link, bindings), real)).toEqual(plain);
+			expect(await run(join(specsLink, "rooms.yaml"), join(specsLink, "rooms.bindings.yaml"), real)).toEqual(plain);
+		});
+
+		test(`CLI spec review ${mode} refuses files that a link takes outside the project`, async () => {
+			const { real, link } = createLinkedRepo();
+			const baseline = mode === "--base" ? "HEAD" : createProjectDir("escape-base", BASELINE_FILES);
+			const outside = createProjectDir("escape-outside", BASELINE_FILES);
+			symlinkSync(join(outside, "specs"), join(real, "linked"));
+
+			for (const path of [real, link]) {
+				for (const [specArg, bindingsArg] of [
+					["linked/rooms.yaml", bindings],
+					[spec, "linked/rooms.bindings.yaml"],
+					[join(outside, spec), bindings],
+					[spec, join(outside, bindings)],
+				] as const) {
+					const res = await review(real, specArg, bindingsArg, [mode, baseline, "--path", path]);
+					expect(res.text).toContain("is outside the project");
+					expect(res.exitCode).toBe(1);
+				}
+			}
+		});
+	}
+
+	test("CLI spec review --base-dir refuses a baseline file that a link takes outside the baseline", async () => {
+		const real = createProjectDir("base-escape-prop", BASELINE_FILES);
+		const outside = createProjectDir("base-escape-outside", BASELINE_FILES);
+		for (const rel of [spec, bindings]) {
+			const baseDir = createProjectDir("base-escape-base", BASELINE_FILES);
+			rmSync(join(baseDir, rel));
+			symlinkSync(join(outside, rel), join(baseDir, rel));
+			const res = await review(real, spec, bindings, ["--base-dir", baseDir]);
+			expect(res.text).toContain("is outside the baseline directory");
+			expect(res.exitCode).toBe(1);
+		}
+	});
+});

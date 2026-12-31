@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `spec review` finds the baseline spec and bindings when the project, spec or bindings path goes
+  through a symbolic link, such as a project under `/tmp` on macOS. Before, `--base` reported the
+  baseline as missing and `--base-dir` could read the proposed files as the baseline. A spec or
+  bindings file outside the project is now an error that points to `--base-spec` or
+  `--base-bindings` ([#84](https://github.com/Chofito/astrograph/issues/84)).
+
 ## 0.2.3 — 2026-12-31
 
 **Security:** in 0.2.2, `astrograph init` followed symbolic links inside a repository's
