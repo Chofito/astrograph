@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { INDEX_DIR, Project } from "../src/core";
-import { SCHEMA_VERSION } from "../src/core/db";
+import { openDatabase, SCHEMA_VERSION } from "../src/core/db";
 import { estimateTokens, formatFooter } from "../src/format";
 import { type Args, getTool } from "../src/tools";
 
@@ -854,6 +854,26 @@ describe("incremental sync", () => {
 		expect(result.removed).toBe(1);
 		expect(project.graph.lookup("shout").symbol).toBeUndefined();
 	});
+});
+
+test("opening an index waits for a process that holds its lock", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "astrograph-locked-"));
+	try {
+		const path = join(dir, "graph.db");
+		openDatabase(path).close();
+		// The lock that the first connection to an idle index takes for a moment, held for longer.
+		const holder = `
+			const db = new (require("bun:sqlite").Database)(process.argv[1]);
+			db.exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE");
+			console.log("locked");
+			setTimeout(() => db.close(), 300);`;
+		const child = Bun.spawn(["bun", "-e", holder, path], { stdout: "pipe", stderr: "inherit" });
+		await child.stdout.getReader().read();
+		openDatabase(path).close();
+		expect(await child.exited).toBe(0);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 describe("named tests, shared setup and fallbacks", () => {

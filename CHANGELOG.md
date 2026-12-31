@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Opening an index waits while another process holds its lock. Before, commands or MCP sessions
+  started at the same moment could fail with `database is locked`
+  ([#93](https://github.com/Chofito/astrograph/issues/93)).
 - `spec review` finds the baseline spec and bindings when the project, spec or bindings path goes
   through a symbolic link, such as a project under `/tmp` on macOS. Before, `--base` reported the
   baseline as missing and `--base-dir` could read the proposed files as the baseline. A spec or

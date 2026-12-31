@@ -100,8 +100,9 @@ export function openDatabase(path: string): Database {
 }
 
 function configure(db: Database): Database {
-	db.exec("PRAGMA journal_mode = WAL");
+	// First: opening the WAL of an idle index takes a lock that another process may hold.
 	db.exec("PRAGMA busy_timeout = 10000");
+	db.exec("PRAGMA journal_mode = WAL");
 	db.exec("PRAGMA foreign_keys = ON");
 	db.exec("PRAGMA synchronous = NORMAL");
 	return db;
