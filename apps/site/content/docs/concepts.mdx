@@ -9,6 +9,11 @@ Top-level declarations and class/interface members:
 
 - **TypeScript / JavaScript**: classes, interfaces, functions, methods, fields, top-level
   constants and variables, type aliases, enums. Qualified as `Class.member`.
+- **Bun tests (`bun:test`)**: statically named `describe` suites (`suite`), `test`/`it` cases
+  (`test`) and lifecycle hooks (`hook`: `beforeAll`, `beforeEach`, `afterAll`, `afterEach`),
+  qualified by suite path (`outer > inner > case`). Hooks stay scoped as shared setup rather than
+  claiming every test executed them; dynamic names (`.each`, variables, interpolated templates) and
+  other test runners fall back instead of receiving static test identities.
 - **PHP**: classes, interfaces, traits, enums, functions, methods, properties, constants.
   Qualified with their namespace: `App\Models\User::save`.
 
@@ -49,3 +54,26 @@ Files whose size and modification time did not change are not read. Changed file
 and only real content changes are re-parsed. Query commands and MCP tools re-sync before
 answering. The index is a cache: deleting `.astrograph/graph.db` (or `astrograph index --force`)
 is always safe.
+
+## Specs (experimental)
+
+Rule specs let a team agree on named boundary examples before writing application code. Validate a
+spec file with `astrograph spec validate <file>` — no source files, index, or network are needed.
+
+- **Schema (v1):** A single YAML document with `version: 1`, declared `operations` (`id`, `title`,
+  optional `description`), and `rules` (`id`, `title`, `rationale`, `operations`, `examples`). Each
+  example pairs a meaningful `name` with JSON-compatible `input` and `expected` values (and an
+  optional `operation` to scope it to one operation on the rule).
+- **JSON-compatible YAML subset:** Supports objects, arrays, strings (plain, quoted, or block),
+  base-10 JSON numbers, and lowercase `true`, `false`, `null`. Rejects duplicate keys, non-string
+  keys, anchors and aliases, explicit/custom tags, merge keys (`<<`), multi-document streams, and
+  implicit non-JSON values (`yes`/`no`/`on`/`off`/`y`/`n`, `True`/`False`, `~`, empty values,
+  unquoted dates/timestamps, `.inf`/`.nan`, and non-decimal/leading-zero/underscored numbers).
+  Quote strings explicitly (`"14"`, `"yes"`, `"2026-12-18"`).
+- **No authored verdicts or expressions:** Authored specs reject runtime/verification fields
+  (`verified`, `status`, `evidence`, `observed`, …) and expression or command fields (`expr`,
+  `cel`, `when`, `command`, …). Validating a spec reports planned cases with no implementation
+  evidence.
+- **Semantic checks:** Rejects duplicate operation or rule IDs, duplicate example names within a
+  rule, unknown or unlisted operations, and conflicting expectations for identical inputs (keeping
+  numbers and strings distinct).

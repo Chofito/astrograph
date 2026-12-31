@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 
 /** Bump when the schema, extraction or linking output changes; old indexes are rebuilt, never migrated. */
-export const SCHEMA_VERSION = "7";
+export const SCHEMA_VERSION = "8";
 
 const SCHEMA = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -63,6 +63,19 @@ CREATE TABLE imports (
 	resolved_file_id INTEGER
 );
 CREATE INDEX imports_file ON imports(file_id);
+
+-- reason: dynamic-name | unsupported-runner
+CREATE TABLE test_fallbacks (
+	id INTEGER PRIMARY KEY,
+	file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+	suite_id INTEGER,
+	kind TEXT NOT NULL,
+	reason TEXT NOT NULL,
+	runner TEXT NOT NULL,
+	start_line INTEGER NOT NULL,
+	end_line INTEGER NOT NULL
+);
+CREATE INDEX test_fallbacks_file ON test_fallbacks(file_id);
 `;
 
 /**

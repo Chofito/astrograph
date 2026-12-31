@@ -1,8 +1,10 @@
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Project } from "../src/core";
+import { INDEX_DIR, Project } from "../src/core";
+import { SCHEMA_VERSION } from "../src/core/db";
 import { estimateTokens, formatFooter } from "../src/format";
 import { type Args, getTool } from "../src/tools";
 
@@ -80,6 +82,92 @@ const FILES: Record<string, string> = {
 		namespace App\\Services;
 		class Mailer { public function welcome($user): void { helper(); } }
 		function helper() {}`,
+	"src/billing.ts": `
+		export function topLevelSeed() {}
+		export function bootBilling() {}
+		export function seedSuite() {}
+		export function chargeCard() {}
+		export function refundCard() {}
+		export function auditLedger() {}
+		export function settlePayment() {}
+		export function dynamicTarget() {}
+		export function nestedDynamicTarget() {}
+		export function vitestTarget() {}
+		export class BillingGateway {
+			uniqueGatewayCharge() { return true; }
+		}`,
+	"src/billing-consumer.ts": `
+		import { settlePayment } from "./billing";
+		export function checkout() { return settlePayment(); }
+		export function untypedCheckout(gateway: any) { return gateway.uniqueGatewayCharge(); }`,
+	"src/isolated.ts": `
+		export function isolatedHelper() { return 42; }`,
+	"test/billing.test.ts": `
+		import { beforeAll, describe, it, test } from "bun:test";
+		import {
+			auditLedger,
+			bootBilling,
+			chargeCard,
+			dynamicTarget,
+			nestedDynamicTarget,
+			refundCard,
+			seedSuite,
+			topLevelSeed,
+		} from "../src/billing";
+
+		topLevelSeed();
+
+		function runAudit() { return auditLedger(); }
+
+		beforeAll(() => {
+			bootBilling();
+		});
+
+		const generated = "case-1";
+
+		describe("billing", () => {
+			beforeAll(() => {
+				seedSuite();
+			});
+
+			describe("charge", () => {
+				test("handles edge", () => {
+					chargeCard();
+				});
+			});
+
+			describe("refund", () => {
+				it("handles edge", () => {
+					refundCard();
+				});
+				test("audits via helper", () => {
+					runAudit();
+				});
+			});
+
+			test(generated, () => {
+				nestedDynamicTarget();
+			});
+		});
+
+		// A suite named after an imported function must never shadow it during linking.
+		describe("chargeCard", () => {});
+
+		test(generated, () => {
+			dynamicTarget();
+		});`,
+	"test/legacy.test.ts": `
+		import { beforeAll, describe, it } from "vitest";
+		import { vitestTarget } from "../src/billing";
+
+		describe("legacy suite", () => {
+			beforeAll(() => {
+				vitestTarget();
+			});
+			it("exercises target", () => {
+				vitestTarget();
+			});
+		});`,
 	"node_modules/dep/index.js": "export function ignored() {}",
 };
 
@@ -304,5 +392,220 @@ describe("incremental sync", () => {
 		result = await project.sync();
 		expect(result.removed).toBe(1);
 		expect(project.graph.lookup("shout").symbol).toBeUndefined();
+	});
+});
+
+describe("named tests, shared setup and fallbacks", () => {
+	test("direct references resolve back to distinguishable named test cases", () => {
+		expect(callerNames("chargeCard")).toEqual(["billing > charge > handles edge:exact"]);
+		expect(callerNames("refundCard")).toEqual(["billing > refund > handles edge:exact"]);
+
+		const charge = project.graph.lookup("chargeCard").symbol;
+		const refund = project.graph.lookup("refundCard").symbol;
+		if (!charge || !refund) throw new Error("missing billing symbols");
+
+		const chargeImpact = project.graph.testImpact(charge);
+		expect(chargeImpact.tests.map((t) => t.test.qualifiedName)).toEqual(["billing > charge > handles edge"]);
+		expect(chargeImpact.tests[0]?.suitePath).toEqual(["billing", "charge"]);
+		expect(chargeImpact.tests[0]?.depth).toBe(1);
+
+		const refundImpact = project.graph.testImpact(refund);
+		expect(refundImpact.tests.map((t) => t.test.qualifiedName)).toEqual(["billing > refund > handles edge"]);
+		expect(refundImpact.tests[0]?.suitePath).toEqual(["billing", "refund"]);
+		expect(chargeImpact.tests[0]?.test.id).not.toBe(refundImpact.tests[0]?.test.id);
+	});
+
+	test("helper calls connect transitively to named test cases", () => {
+		const audit = project.graph.lookup("auditLedger").symbol;
+		if (!audit) throw new Error("missing auditLedger");
+
+		const impact = project.graph.testImpact(audit, 3);
+		expect(impact.tests.map((t) => ({ name: t.test.qualifiedName, depth: t.depth, res: t.resolution }))).toEqual([
+			{ name: "billing > refund > audits via helper", depth: 2, res: "exact" },
+		]);
+	});
+
+	test("beforeAll and top-level setup stay visible as shared setup without asserting every test ran them", () => {
+		const topLevel = project.graph.lookup("topLevelSeed").symbol;
+		const boot = project.graph.lookup("bootBilling").symbol;
+		const seed = project.graph.lookup("seedSuite").symbol;
+		if (!topLevel || !boot || !seed) throw new Error("missing setup symbols");
+
+		expect(callerNames("bootBilling")).toEqual(["beforeAll:exact"]);
+		expect(callerNames("seedSuite")).toEqual(["billing > beforeAll:exact"]);
+
+		const topImpact = project.graph.testImpact(topLevel);
+		expect(topImpact.tests).toEqual([]);
+		expect(topImpact.sharedSetup).toHaveLength(1);
+		expect(topImpact.sharedSetup[0]?.hook).toBeNull();
+		expect(topImpact.sharedSetup[0]?.path).toBe("test/billing.test.ts");
+		expect(topImpact.sharedSetup[0]?.scope).toBe("file");
+		expect(topImpact.sharedSetup[0]?.candidateTests.map((t) => t.qualifiedName)).toEqual([
+			"billing > charge > handles edge",
+			"billing > refund > handles edge",
+			"billing > refund > audits via helper",
+		]);
+
+		const bootImpact = project.graph.testImpact(boot);
+		expect(bootImpact.tests).toEqual([]);
+		expect(bootImpact.sharedSetup).toHaveLength(1);
+		expect(bootImpact.sharedSetup[0]?.hook?.qualifiedName).toBe("beforeAll");
+		expect(bootImpact.sharedSetup[0]?.scope).toBe("file");
+		expect(bootImpact.sharedSetup[0]?.candidateTests.map((t) => t.qualifiedName)).toEqual([
+			"billing > charge > handles edge",
+			"billing > refund > handles edge",
+			"billing > refund > audits via helper",
+		]);
+
+		const seedImpact = project.graph.testImpact(seed);
+		expect(seedImpact.tests).toEqual([]);
+		expect(seedImpact.sharedSetup).toHaveLength(1);
+		expect(seedImpact.sharedSetup[0]?.hook?.qualifiedName).toBe("billing > beforeAll");
+		expect(seedImpact.sharedSetup[0]?.scope).toBe("suite");
+		expect(seedImpact.sharedSetup[0]?.suite?.qualifiedName).toBe("billing");
+
+		const cases = project.graph.testCases("test/billing.test.ts");
+		expect(cases).toHaveLength(3);
+		expect(cases[0]?.sharedSetup.map((h) => h.qualifiedName)).toEqual(["beforeAll", "billing > beforeAll"]);
+	});
+
+	test("dynamic names and unsupported runners report explicit fallbacks", () => {
+		const dyn = project.graph.lookup("dynamicTarget").symbol;
+		const nestedDyn = project.graph.lookup("nestedDynamicTarget").symbol;
+		const vitest = project.graph.lookup("vitestTarget").symbol;
+		if (!dyn || !nestedDyn || !vitest) throw new Error("missing fallback targets");
+
+		const dynImpact = project.graph.testImpact(dyn);
+		expect(dynImpact.tests).toEqual([]);
+		expect(dynImpact.fallbacks).toHaveLength(1);
+		expect(dynImpact.fallbacks[0]?.fallback.reason).toBe("dynamic-name");
+		expect(dynImpact.fallbacks[0]?.fallback.runner).toBe("bun:test");
+		expect(dynImpact.fallbacks[0]?.fallback.path).toBe("test/billing.test.ts");
+
+		// A dynamic test inside a static suite resolves to its dynamic-name fallback, not suite setup.
+		const nestedDynImpact = project.graph.testImpact(nestedDyn);
+		expect(nestedDynImpact.tests).toEqual([]);
+		expect(nestedDynImpact.sharedSetup).toEqual([]);
+		expect(nestedDynImpact.fallbacks).toHaveLength(1);
+		expect(nestedDynImpact.fallbacks[0]?.fallback.reason).toBe("dynamic-name");
+		expect(nestedDynImpact.fallbacks[0]?.fallback.suite?.qualifiedName).toBe("billing");
+
+		const vitestImpact = project.graph.testImpact(vitest);
+		expect(vitestImpact.tests).toEqual([]);
+		expect(vitestImpact.sharedSetup).toEqual([]);
+		expect(vitestImpact.fallbacks.map((f) => `${f.fallback.kind}:${f.fallback.reason}:${f.fallback.runner}`)).toEqual([
+			"hook:unsupported-runner:vitest",
+			"test:unsupported-runner:vitest",
+		]);
+		expect(project.graph.fileSymbols("test/legacy.test.ts")).toEqual([]);
+	});
+
+	test("outdated schema versions are deleted and rebuilt on open", async () => {
+		const tempRoot = mkdtempSync(join(tmpdir(), "astrograph-rebuild-"));
+		try {
+			writeFileSync(join(tempRoot, "index.ts"), "export function ping() { return 1; }\n");
+			const dbPath = join(tempRoot, INDEX_DIR, "index.db");
+			mkdirSync(dirname(dbPath), { recursive: true });
+			const stale = new Database(dbPath, { create: true });
+			stale.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+			stale.query("INSERT INTO meta (key, value) VALUES ('schema_version', '7')").run();
+			stale.close();
+
+			const rebuilt = Project.open(tempRoot);
+			try {
+				const version = rebuilt.db
+					.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'")
+					.get()?.value;
+				expect(version).toBe(SCHEMA_VERSION);
+				await rebuilt.sync();
+				expect(rebuilt.graph.lookup("ping").symbol?.name).toBe("ping");
+			} finally {
+				rebuilt.close();
+			}
+		} finally {
+			rmSync(tempRoot, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("affected", () => {
+	test("deduplicates inputs and separates direct, transitive, inferred, shared setup and fallbacks", () => {
+		const res = project.graph.affected(["src/billing.ts", "./src/billing.ts", "src/lib/format.ts"]);
+		expect(res.files).toEqual(["src/billing.ts", "src/lib/format.ts"]);
+		expect(res.missing).toEqual([]);
+
+		// Direct and transitive exact dependents (deduplicated across files)
+		expect(res.dependents.map((d) => `${d.symbol.qualifiedName}@${d.depth}`)).toContain("checkout@1");
+		expect(res.dependents.map((d) => `${d.symbol.qualifiedName}@${d.depth}`)).toContain("BaseRepo.log@1");
+		expect(res.dependents.map((d) => `${d.symbol.qualifiedName}@${d.depth}`)).toContain("UserRepo.find@2");
+		expect(res.dependents.map((d) => `${d.symbol.qualifiedName}@${d.depth}`)).toContain("Profile@3");
+		expect(res.dependents.map((d) => `${d.symbol.qualifiedName}@${d.depth}`)).toContain("runAudit@1");
+
+		// Inferred path stays separated from exact dependents
+		expect(res.inferredDependents.map((d) => d.symbol.qualifiedName)).toEqual(["untypedCheckout"]);
+		expect(res.dependents.map((d) => d.symbol.qualifiedName)).not.toContain("untypedCheckout");
+
+		// Named candidate tests (direct and transitive via helper)
+		expect(res.tests.map((t) => `${t.test.qualifiedName}@${t.depth}`)).toEqual([
+			"billing > charge > handles edge@1",
+			"billing > refund > handles edge@1",
+			"billing > refund > audits via helper@2",
+		]);
+
+		// Shared setup (top-level + file beforeAll + suite beforeAll) stays separate from direct tests
+		expect(res.sharedSetup.map((s) => `${s.hook?.qualifiedName ?? "<file>"}:${s.scope}`)).toEqual([
+			"<file>:file",
+			"beforeAll:file",
+			"billing > beforeAll:suite",
+		]);
+
+		// Dynamic-name and unsupported-runner fallbacks stay separate
+		expect(res.fallbacks.map((f) => `${f.fallback.reason}:${f.fallback.runner}:${f.fallback.kind}`)).toEqual([
+			"dynamic-name:bun:test:test",
+			"dynamic-name:bun:test:test",
+			"unsupported-runner:vitest:hook",
+			"unsupported-runner:vitest:test",
+		]);
+
+		// Unrelated file is not pulled in
+		expect(res.dependents.some((d) => d.symbol.path === "src/isolated.ts")).toBe(false);
+	});
+
+	test("missing paths and files with no static callers never imply safe test omission", () => {
+		const missingOnly = run("affected", { files: ["src/does-not-exist.ts"] });
+		expect(missingOnly).toContain("missing/unindexed (1): src/does-not-exist.ts");
+		expect(missingOnly).toContain("never imply safe test omission");
+
+		const unrelated = run("affected", { files: ["src/isolated.ts"] });
+		expect(unrelated).toContain("Affected by 1 indexed file(s) (src/isolated.ts):");
+		expect(unrelated).toContain("No static path does not imply tests can be skipped");
+
+		const mixed = run("affected", { files: ["src/billing.ts", "src/deleted.ts"] });
+		expect(mixed).toContain("missing/unindexed (1): src/deleted.ts");
+		expect(mixed).toContain("Candidate tests (exact):");
+		expect(mixed).toContain("Shared setup (uncertain — execution not asserted):");
+		expect(mixed).toContain("Unsupported / dynamic test fallbacks:");
+		expect(mixed).toContain("Inferred paths [inferred]:");
+	});
+
+	test("tight budget keeps summary bounded and exposes offset continuation", () => {
+		const first = run("affected", { files: ["src/billing.ts", "src/lib/format.ts"], maxTokens: 160 });
+		expect(estimateTokens(first)).toBeLessThan(160 * 1.5);
+		expect(first).toContain("Affected by 2 indexed file(s)");
+		expect(first).toMatch(
+			/… \d+ more \(showing 1–\d+ of \d+\); budget reached; raise maxTokens or continue with offset=(\d+)/,
+		);
+
+		const match = /continue with offset=(\d+)/.exec(first);
+		const nextOffset = Number(match?.[1] ?? 0);
+		expect(nextOffset).toBeGreaterThan(0);
+
+		const second = run("affected", {
+			files: ["src/billing.ts", "src/lib/format.ts"],
+			offset: nextOffset,
+			limit: 3,
+			maxTokens: 500,
+		});
+		expect(second).toContain(`showing ${nextOffset + 1}–`);
 	});
 });

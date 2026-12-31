@@ -6,6 +6,7 @@ import { serveMcp } from "../mcp";
 import { type Args, TOOLS, type Tool } from "../tools";
 import { runInstall } from "./install/command-install";
 import { runUninstall } from "./install/command-uninstall";
+import { runSpec } from "./spec";
 import { CliError, type CliRunResult, parseCommandArgs, stringValue, style } from "./util";
 
 const USAGE = `astrograph ${pkg.version} — local code graph for TypeScript, JavaScript and PHP
@@ -24,6 +25,12 @@ Agents
   serve --mcp             run the MCP server over stdio
   install                 register the MCP server and skill with Claude Code, Cursor, Codex, opencode
   uninstall               remove them again
+
+Spec (experimental)
+  spec validate <file>    validate a YAML rule spec and report planned cases (no index required)
+  spec bindings <file>    resolve operation-to-symbol bindings or reverse-lookup a symbol
+  spec check <file>       compare approved spec examples against revision-specific observations
+  spec review <file>      compare a baseline against a proposed revision (rules, bindings, evidence, impact)
 
 Run \`astrograph <command> --help\` for a command's options.`;
 
@@ -54,6 +61,8 @@ export async function main(argv: string[]): Promise<number> {
 				return emit(await runInstall(rest, { cwd: process.cwd() }));
 			case "uninstall":
 				return emit(await runUninstall(rest, { cwd: process.cwd() }));
+			case "spec":
+				return emit(await runSpec(rest, { cwd: process.cwd() }));
 		}
 		const tool = TOOLS.find((t) => t.name === command);
 		if (!tool) throw new CliError(`unknown command "${command}"\n\n${USAGE}`);
@@ -167,6 +176,10 @@ function parseToolArgs(tool: Tool, argv: string[]): { args: Args; path?: string 
 			const n = Number(value);
 			if (!Number.isFinite(n)) throw new CliError(`--${rawFlag} must be a number`);
 			args[key] = n;
+		} else if (param.type === "string[]") {
+			const list = Array.isArray(args[key]) ? (args[key] as string[]) : [];
+			list.push(value);
+			args[key] = list;
 		} else {
 			if (param.enum && !param.enum.includes(value)) {
 				throw new CliError(`--${rawFlag} must be one of: ${param.enum.join(", ")}`);
@@ -177,7 +190,9 @@ function parseToolArgs(tool: Tool, argv: string[]): { args: Args; path?: string 
 	for (const [key, param] of Object.entries(tool.params)) {
 		if (!param.positional || args[key] !== undefined) continue;
 		if (param.positional === "rest") {
-			if (positionals.length > 0) args[key] = positionals.splice(0).join(" ");
+			if (positionals.length > 0) {
+				args[key] = param.type === "string[]" ? positionals.splice(0) : positionals.splice(0).join(" ");
+			}
 		} else if (positionals.length > 0) {
 			args[key] = positionals.shift();
 		}
@@ -192,7 +207,10 @@ function parseToolArgs(tool: Tool, argv: string[]): { args: Args; path?: string 
 function usageLine(tool: Tool): string {
 	const positionals = Object.entries(tool.params)
 		.filter(([, p]) => p.positional)
-		.map(([key, p]) => (p.required ? `<${kebab(key)}>` : `[${kebab(key)}]`));
+		.map(([key, p]) => {
+			const label = p.type === "string[]" ? `${kebab(key)}...` : kebab(key);
+			return p.required ? `<${label}>` : `[${label}]`;
+		});
 	return [tool.name, ...positionals].join(" ");
 }
 

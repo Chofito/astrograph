@@ -145,6 +145,134 @@ describe("typescript", () => {
 			{ local: "default", imported: "main", source: null, reexport: true },
 		]);
 	});
+
+	test("bun:test: nested suites, same names, helper call, shared hooks and modifiers", () => {
+		const x = extract(
+			"typescript",
+			`import { beforeAll, beforeEach, describe, it, test } from "bun:test";
+			import { alpha, beta, initDb, runHelper } from "./app";
+
+			function invokeHelper() { return runHelper(); }
+
+			beforeAll(() => { initDb(); });
+
+			describe("outer", () => {
+				beforeEach(() => { alpha(); });
+				describe("first", () => {
+					test("same name", () => { alpha(); });
+				});
+				describe("second", () => {
+					it("same name", () => { beta(); });
+					test.skip("via helper", () => { invokeHelper(); });
+					test.if(true)("conditional", () => { beta(); });
+					test.todo("planned case");
+				});
+			});`,
+		);
+		expect(symbols(x)).toEqual([
+			"function invokeHelper",
+			"hook beforeAll",
+			"suite outer",
+			"hook outer > beforeEach",
+			"suite outer > first",
+			"test outer > first > same name",
+			"suite outer > second",
+			"test outer > second > same name",
+			"test outer > second > via helper",
+			"test outer > second > conditional",
+			"test outer > second > planned case",
+		]);
+		expect(refs(x)).toEqual([
+			"invokeHelper call runHelper",
+			"beforeAll call initDb",
+			"outer > beforeEach call alpha",
+			"outer > first > same name call alpha",
+			"outer > second > same name call beta",
+			"outer > second > via helper call invokeHelper",
+			"outer > second > conditional call beta",
+		]);
+		const first = x.symbols.find((s) => s.qualifiedName === "outer > first > same name");
+		const second = x.symbols.find((s) => s.qualifiedName === "outer > second > same name");
+		expect(first?.startLine).toBe(11);
+		expect(first?.endLine).toBe(11);
+		expect(second?.startLine).toBe(14);
+		expect(second?.endLine).toBe(14);
+		expect(x.testFallbacks).toEqual([]);
+	});
+
+	test("bun:test: aliased, namespace and require imports", () => {
+		const x = extract(
+			"typescript",
+			`import * as bt from "bun:test";
+			import { describe as suite, test as check, beforeAll as setup } from "bun:test";
+			const { it: cjsIt } = require("bun:test");
+			setup(() => { boot(); });
+			suite("aliased", () => { check("runs", () => { work(); }); });
+			bt.describe("ns", () => { bt.it("runs", () => { work(); }); });
+			cjsIt("cjs", () => { work(); });`,
+		);
+		expect(symbols(x)).toEqual([
+			"hook beforeAll",
+			"suite aliased",
+			"test aliased > runs",
+			"suite ns",
+			"test ns > runs",
+			"test cjs",
+		]);
+	});
+
+	test("bun:test: dynamic names and .each record explicit fallbacks without static test IDs", () => {
+		const x = extract(
+			"typescript",
+			`import { describe, test } from "bun:test";
+			import { target } from "./target";
+			const label = "dyn";
+			test(label, () => { target(); });
+			test(\`case \${label}\`, () => { target(); });
+			test.each([1, 2])("row %i", () => { target(); });
+			describe.each(["a", "b"])("group %s", () => {
+				test("inside each", () => { target(); });
+			});
+			describe(\`suite-\${label}\`, () => {
+				test("static inside dynamic suite", () => { target(); });
+			});`,
+		);
+		expect(symbols(x)).toEqual(["constant label"]);
+		expect(x.testFallbacks).toEqual([
+			{ kind: "test", reason: "dynamic-name", runner: "bun:test", suite: null, startLine: 4, endLine: 4 },
+			{ kind: "test", reason: "dynamic-name", runner: "bun:test", suite: null, startLine: 5, endLine: 5 },
+			{ kind: "test", reason: "dynamic-name", runner: "bun:test", suite: null, startLine: 6, endLine: 6 },
+			{ kind: "suite", reason: "dynamic-name", runner: "bun:test", suite: null, startLine: 7, endLine: 9 },
+			{ kind: "suite", reason: "dynamic-name", runner: "bun:test", suite: null, startLine: 10, endLine: 12 },
+		]);
+		expect(refs(x).filter((r) => r.includes("call target"))).toHaveLength(5);
+	});
+
+	test("unsupported runners fall back explicitly without creating test symbols", () => {
+		const vitest = extract(
+			"typescript",
+			`import { beforeAll, describe, it } from "vitest";
+			import { target } from "./target";
+			describe("v", () => {
+				beforeAll(() => { target(); });
+				it("calls target", () => { target(); });
+			});`,
+		);
+		expect(symbols(vitest)).toEqual([]);
+		expect(vitest.testFallbacks).toEqual([
+			{ kind: "suite", reason: "unsupported-runner", runner: "vitest", suite: null, startLine: 3, endLine: 6 },
+			{ kind: "hook", reason: "unsupported-runner", runner: "vitest", suite: null, startLine: 4, endLine: 4 },
+			{ kind: "test", reason: "unsupported-runner", runner: "vitest", suite: null, startLine: 5, endLine: 5 },
+		]);
+
+		// Local functions named `test` or `describe` are not misclassified as unsupported runners.
+		const local = extract(
+			"typescript",
+			`function test(name: string, fn: () => void) { fn(); }
+			test("not a runner", () => {});`,
+		);
+		expect(local.testFallbacks).toEqual([]);
+	});
 });
 
 describe("php", () => {

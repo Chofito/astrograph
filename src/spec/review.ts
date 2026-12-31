@@ -1,0 +1,1398 @@
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import type { AffectedResult, Graph, Resolution, SymbolInfo } from "../core";
+import { INDEX_DIR } from "../core/config";
+import { Out } from "../format";
+import { type BindingsDocument, type BindingsResolution, type ResolvedBindingEntry, resolveBindings } from "./bindings";
+import {
+	type CaseEvaluation,
+	type CaseOutcome,
+	computeSpecRevision,
+	type EvidenceDocument,
+	type EvidenceEvaluation,
+	evaluateEvidence,
+} from "./evidence";
+import type { JsonValue, SpecDocument, SpecExample, SpecRule } from "./types";
+import { canonicalJson } from "./validate";
+import { childPointer, type SourceMap } from "./yaml";
+
+export interface RevisionSnapshot {
+	label?: string;
+	spec: SpecDocument;
+	specFile?: string;
+	specSourceMap?: SourceMap;
+	bindings?: BindingsDocument;
+	bindingsFile?: string;
+	graph?: Graph;
+	sourceRevision?: string;
+}
+
+export interface ProposedSnapshot extends RevisionSnapshot {
+	sourceRevision: string;
+	evidence?: EvidenceDocument;
+	evidenceFile?: string;
+}
+
+export interface ChangeReviewInput {
+	baseline: RevisionSnapshot;
+	proposed: ProposedSnapshot;
+	changedFiles?: string[];
+	/** Declared scope file paths or directory prefixes for detecting new unmapped entry points. */
+	declaredScope?: string[];
+	/** Explicit doc/decision pointers (e.g. DECISIONS.md, docs/rules.md). */
+	docs?: string[];
+	/** Reverse impact traversal depth for `graph.affected`. Default 3. */
+	depth?: number;
+}
+
+export type BindingReviewStatus = "bound" | "planned" | "missing-binding" | "ambiguous-binding" | "removed-binding";
+
+export type CaseReviewKind =
+	| "removed-baseline-case"
+	| "expectation-changed"
+	| "input-changed"
+	| "input-and-expectation-changed"
+	| "contradiction"
+	| "stale-evidence"
+	| "missing-evidence"
+	| "planned"
+	| "passing";
+
+export interface CaseReview {
+	ruleId: string;
+	operation: string;
+	caseName: string;
+	kind: CaseReviewKind;
+	isDrift: boolean;
+	isNewCase?: boolean;
+	baselineSource?: string;
+	baselineInput?: JsonValue;
+	baselineExpected?: JsonValue;
+	proposedSource?: string;
+	proposedInput?: JsonValue;
+	proposedExpected?: JsonValue;
+	proposedOutcome?: CaseOutcome;
+	proposedSuiteGreen?: boolean;
+	contradictsBaseline?: boolean;
+	actual?: JsonValue;
+	evidenceSource?: string;
+	detail?: string;
+	staleReasons?: ("spec-revision" | "source-revision")[];
+	expectedSpecRevision?: string;
+	observedSpecRevision?: string;
+	expectedSourceRevision?: string;
+	observedSourceRevision?: string;
+}
+
+export interface UnchangedCaller {
+	symbol: SymbolInfo | null;
+	path: string;
+	line: number;
+	resolution: Resolution;
+	via: string;
+	fromBaseline?: boolean;
+}
+
+export interface OperationReview {
+	operation: string;
+	title: string;
+	bindingStatus: BindingReviewStatus;
+	isDrift: boolean;
+	entries: ResolvedBindingEntry[];
+	removedBaselineTargets: string[];
+	cases: CaseReview[];
+	unchangedCallers: UnchangedCaller[];
+	candidateTests: {
+		path: string;
+		qualifiedName: string;
+		startLine: number;
+		resolution: Resolution;
+	}[];
+}
+
+export interface RuleReview {
+	ruleId: string;
+	title: string;
+	rationale: string;
+	status: "unchanged" | "modified" | "added" | "removed";
+	rationaleChanged: boolean;
+	baselineRationale?: string;
+	baselineSource?: string;
+	proposedSource?: string;
+	hasDrift: boolean;
+	operations: OperationReview[];
+}
+
+export interface UnmappedEntry {
+	symbol: SymbolInfo;
+	scopeMatch: string;
+}
+
+export interface RemovedBaselineSymbol {
+	symbol: SymbolInfo;
+	wasBoundOperations: string[];
+	wasExported: boolean;
+	baselineCallers: UnchangedCaller[];
+}
+
+export interface DocPointer {
+	path: string;
+	reason: "spec" | "bindings" | "changed-doc" | "decision";
+}
+
+export interface ChangeReviewCounts {
+	driftWarnings: number;
+	changedExpectations: number;
+	removedBaselineCases: number;
+	addedCases: number;
+	plannedCases: number;
+	missingOrBrokenBindings: number;
+	removedBindings: number;
+	unmappedEntries: number;
+	contradictions: number;
+	staleEvidence: number;
+	missingEvidence: number;
+	passingCases: number;
+	unchangedCallers: number;
+	candidateTests: number;
+	removedBaselineSymbols: number;
+}
+
+export interface ChangeReviewReport {
+	baselineLabel: string;
+	proposedLabel: string;
+	baselineSpecRevision: string;
+	proposedSpecRevision: string;
+	baselineSourceRevision?: string;
+	proposedSourceRevision: string;
+	proposedSuiteGreen: boolean;
+	hasDrift: boolean;
+	changedFiles: string[];
+	declaredScope: string[];
+	counts: ChangeReviewCounts;
+	rules: RuleReview[];
+	unmappedEntries: UnmappedEntry[];
+	removedSymbols: RemovedBaselineSymbol[];
+	affected?: AffectedResult;
+	unchangedCallers: UnchangedCaller[];
+	docs: DocPointer[];
+}
+
+interface IndexedSpecCase {
+	rule: SpecRule;
+	operation: string;
+	example: SpecExample;
+	caseSource?: string;
+	inputSource?: string;
+	expectedSource?: string;
+	ruleSource?: string;
+}
+
+function normalizePath(raw: string): string {
+	return raw.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
+}
+
+function formatSourceLoc(
+	file: string | undefined,
+	sourceMap: SourceMap | undefined,
+	pointer: string,
+): string | undefined {
+	if (!file) return undefined;
+	const loc = sourceMap?.values.get(pointer) ?? sourceMap?.keys.get(pointer);
+	return loc ? `${file}:${loc.line}` : file;
+}
+
+function indexSpecCases(
+	spec: SpecDocument,
+	file?: string,
+	sourceMap?: SourceMap,
+): {
+	rules: Map<string, { rule: SpecRule; source?: string }>;
+	cases: Map<string, IndexedSpecCase>;
+	opTitles: Map<string, string>;
+} {
+	const rules = new Map<string, { rule: SpecRule; source?: string }>();
+	const cases = new Map<string, IndexedSpecCase>();
+	const opTitles = new Map<string, string>();
+	for (const op of spec.operations) opTitles.set(op.id, op.title);
+
+	for (let rIdx = 0; rIdx < spec.rules.length; rIdx++) {
+		const rule = spec.rules[rIdx];
+		if (!rule) continue;
+		const rulePtr = childPointer("/rules", rIdx);
+		const ruleSource =
+			formatSourceLoc(file, sourceMap, childPointer(rulePtr, "id")) ?? formatSourceLoc(file, sourceMap, rulePtr);
+		rules.set(rule.id, { rule, source: ruleSource });
+
+		for (let eIdx = 0; eIdx < rule.examples.length; eIdx++) {
+			const example = rule.examples[eIdx];
+			if (!example) continue;
+			const exPtr = childPointer(childPointer(rulePtr, "examples"), eIdx);
+			const caseSource =
+				formatSourceLoc(file, sourceMap, childPointer(exPtr, "name")) ?? formatSourceLoc(file, sourceMap, exPtr);
+			const inputSource = formatSourceLoc(file, sourceMap, childPointer(exPtr, "input")) ?? caseSource;
+			const expectedSource = formatSourceLoc(file, sourceMap, childPointer(exPtr, "expected")) ?? caseSource;
+			const ops = example.operation ? [example.operation] : rule.operations;
+
+			for (const opId of ops) {
+				const key = caseKey(rule.id, opId, example.name);
+				cases.set(key, {
+					rule,
+					operation: opId,
+					example,
+					caseSource,
+					inputSource,
+					expectedSource,
+					ruleSource,
+				});
+			}
+		}
+	}
+
+	return { rules, cases, opTitles };
+}
+
+function caseKey(ruleId: string, operation: string, caseName: string): string {
+	return `${ruleId}\0${operation}\0${caseName.trim()}`;
+}
+
+function isPublicEntrySymbol(sym: SymbolInfo, byId: Map<number, SymbolInfo>): boolean {
+	if (sym.kind === "function") return sym.exported;
+	if (sym.kind === "method") {
+		if (sym.name === "constructor" || sym.name.startsWith("#") || sym.name.startsWith("_")) return false;
+		if (/\b(?:private|protected)\b/.test(sym.signature)) return false;
+		if (sym.parentId === null) return sym.exported;
+		const parent = byId.get(sym.parentId);
+		return parent ? parent.exported : false;
+	}
+	return false;
+}
+
+function matchesScope(filePath: string, scopes: string[]): string | undefined {
+	const norm = normalizePath(filePath);
+	for (const scope of scopes) {
+		if (norm === scope || norm.startsWith(`${scope}/`)) return scope;
+	}
+	return undefined;
+}
+
+function isMarkdownDoc(filePath: string): boolean {
+	return /\.(?:md|mdx)$/i.test(filePath);
+}
+
+/**
+ * Compares an explicit baseline revision against a proposed revision over declared operations,
+ * reusing #5 (`graph.affected`), #33 (`resolveBindings`) and #34 (`evaluateEvidence`).
+ * Read-only: never modifies files, git state, or remote services.
+ */
+export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
+	const { baseline, proposed } = input;
+	const depth = input.depth ?? 3;
+	const changedFiles = [...new Set((input.changedFiles ?? []).map(normalizePath).filter(Boolean))].sort();
+	const changedSet = new Set(changedFiles);
+
+	const baselineSpecRev = computeSpecRevision(baseline.spec);
+	const proposedSpecRev = computeSpecRevision(proposed.spec);
+
+	const baseIdx = indexSpecCases(baseline.spec, baseline.specFile, baseline.specSourceMap);
+	const propIdx = indexSpecCases(proposed.spec, proposed.specFile, proposed.specSourceMap);
+
+	const baseBindingsRes: BindingsResolution = resolveBindings({
+		spec: baseline.spec,
+		specFile: baseline.specFile,
+		bindings: baseline.bindings,
+		bindingsFile: baseline.bindingsFile,
+		graph: baseline.graph,
+	});
+	const propBindingsRes: BindingsResolution = resolveBindings({
+		spec: proposed.spec,
+		specFile: proposed.specFile,
+		bindings: proposed.bindings,
+		bindingsFile: proposed.bindingsFile,
+		graph: proposed.graph,
+	});
+
+	const propEval: EvidenceEvaluation = evaluateEvidence({
+		spec: proposed.spec,
+		specFile: proposed.specFile,
+		sourceRevision: proposed.sourceRevision,
+		evidence: proposed.evidence,
+		evidenceFile: proposed.evidenceFile,
+	});
+
+	const evalByKey = new Map<string, CaseEvaluation>();
+	for (const c of propEval.cases) {
+		evalByKey.set(caseKey(c.ruleId, c.operation, c.caseName), c);
+	}
+
+	const baseRawBindingsByOp = new Map<string, string[]>();
+	for (const b of baseline.bindings?.bindings ?? []) {
+		const list = baseRawBindingsByOp.get(b.operation) ?? [];
+		list.push(b.symbol.trim());
+		baseRawBindingsByOp.set(b.operation, list);
+	}
+
+	const propOpBindingMap = new Map(propBindingsRes.operations.map((o) => [o.operation.id, o]));
+	const baseOpBindingMap = new Map(baseBindingsRes.operations.map((o) => [o.operation.id, o]));
+
+	// Reuses #5 (`graph.affected`) on changed code files present in the proposed graph.
+	const changedCodeFiles = changedFiles.filter((f) => !isMarkdownDoc(f) && !/\.(?:ya?ml|json)$/i.test(f));
+	const affected =
+		proposed.graph && changedCodeFiles.length > 0 ? proposed.graph.affected(changedCodeFiles, { depth }) : undefined;
+
+	// Build global unchanged callers from `affected`.
+	const globalUnchangedCallerMap = new Map<string, UnchangedCaller>();
+	const addCaller = (map: Map<string, UnchangedCaller>, caller: UnchangedCaller) => {
+		const key = `${caller.path}\0${caller.symbol?.qualifiedName ?? "(file)"}\0${caller.line}\0${caller.via}`;
+		const existing = map.get(key);
+		if (!existing || (existing.resolution !== "exact" && caller.resolution === "exact")) {
+			map.set(key, caller);
+		}
+	};
+
+	if (affected) {
+		for (const dep of [...affected.dependents, ...affected.inferredDependents]) {
+			if (changedSet.has(dep.symbol.path)) continue;
+			addCaller(globalUnchangedCallerMap, {
+				symbol: dep.symbol,
+				path: dep.symbol.path,
+				line: dep.line,
+				resolution: dep.resolution,
+				via: dep.via.qualifiedName,
+			});
+		}
+	}
+
+	// Determine declared scope for detecting new unmapped entries.
+	const scopeSet = new Set<string>();
+	if (input.declaredScope && input.declaredScope.length > 0) {
+		for (const s of input.declaredScope) {
+			const norm = normalizePath(s);
+			if (norm) scopeSet.add(norm);
+		}
+	} else {
+		for (const res of [baseBindingsRes, propBindingsRes]) {
+			for (const op of res.operations) {
+				for (const entry of op.entries) {
+					if (entry.symbol) scopeSet.add(entry.symbol.path);
+				}
+			}
+		}
+	}
+	const declaredScope = [...scopeSet].sort();
+
+	// Collect bound symbols in proposed graph and baseline symbols for new-entry and removed-symbol detection.
+	const boundProposedIds = new Set<number>();
+	for (const op of propBindingsRes.operations) {
+		for (const entry of op.entries) {
+			if (entry.status === "bound" && entry.symbol) boundProposedIds.add(entry.symbol.id);
+		}
+	}
+	for (const extra of propBindingsRes.extraBindings) {
+		if (extra.status === "bound" && extra.symbol) boundProposedIds.add(extra.symbol.id);
+	}
+
+	const baselineSymbolKeys = new Set<string>();
+	if (baseline.graph) {
+		for (const file of baseline.graph.files()) {
+			for (const sym of baseline.graph.fileSymbols(file.path)) {
+				baselineSymbolKeys.add(`${sym.path}\0${sym.qualifiedName}`);
+			}
+		}
+	}
+
+	const unmappedEntries: UnmappedEntry[] = [];
+	if (proposed.graph && declaredScope.length > 0) {
+		for (const file of proposed.graph.files()) {
+			const scopeMatch = matchesScope(file.path, declaredScope);
+			if (!scopeMatch) continue;
+			const syms = proposed.graph.fileSymbols(file.path);
+			const byId = new Map(syms.map((s) => [s.id, s]));
+			for (const sym of syms) {
+				if (boundProposedIds.has(sym.id)) continue;
+				if (!isPublicEntrySymbol(sym, byId)) continue;
+				const key = `${sym.path}\0${sym.qualifiedName}`;
+				const isNew = baseline.graph ? !baselineSymbolKeys.has(key) : changedSet.has(sym.path);
+				if (isNew) {
+					unmappedEntries.push({ symbol: sym, scopeMatch });
+				}
+			}
+		}
+	}
+
+	// Detect removed symbols from baseline (bound symbols, exported symbols, or symbols with unchanged callers).
+	const removedSymbols: RemovedBaselineSymbol[] = [];
+	if (baseline.graph && proposed.graph) {
+		const baseBoundBySymbolId = new Map<number, string[]>();
+		for (const op of baseBindingsRes.operations) {
+			for (const entry of op.entries) {
+				if (entry.status === "bound" && entry.symbol) {
+					const list = baseBoundBySymbolId.get(entry.symbol.id) ?? [];
+					list.push(op.operation.id);
+					baseBoundBySymbolId.set(entry.symbol.id, list);
+				}
+			}
+		}
+
+		const filesToInspect = new Set<string>(changedCodeFiles);
+		for (const op of baseBindingsRes.operations) {
+			for (const entry of op.entries) {
+				if (entry.symbol) filesToInspect.add(entry.symbol.path);
+			}
+		}
+
+		const proposedSymbolKeys = new Set<string>();
+		for (const file of proposed.graph.files()) {
+			for (const sym of proposed.graph.fileSymbols(file.path)) {
+				proposedSymbolKeys.add(`${sym.path}\0${sym.qualifiedName}`);
+			}
+		}
+
+		for (const filePath of [...filesToInspect].sort()) {
+			const baseSyms = baseline.graph.fileSymbols(filePath);
+			if (baseSyms.length === 0) continue;
+			const byId = new Map(baseSyms.map((s) => [s.id, s]));
+			for (const sym of baseSyms) {
+				if (sym.kind === "test" || sym.kind === "suite" || sym.kind === "hook") continue;
+				if (proposedSymbolKeys.has(`${sym.path}\0${sym.qualifiedName}`)) continue;
+				const wasBoundOperations = baseBoundBySymbolId.get(sym.id) ?? [];
+				const wasExported = isPublicEntrySymbol(sym, byId) || (sym.kind === "class" && sym.exported);
+				const baseCallers = baseline.graph
+					.callers(sym, 50)
+					.filter((edge) => edge.path !== sym.path)
+					.map(
+						(edge): UnchangedCaller => ({
+							symbol: edge.symbol,
+							path: edge.path,
+							line: edge.line,
+							resolution: edge.resolution,
+							via: sym.qualifiedName,
+							fromBaseline: true,
+						}),
+					);
+				// Private helpers that were neither bound, exported, nor called from another file generate no drift!
+				if (wasBoundOperations.length === 0 && !wasExported && baseCallers.length === 0) continue;
+				removedSymbols.push({
+					symbol: sym,
+					wasBoundOperations,
+					wasExported,
+					baselineCallers: baseCallers,
+				});
+				for (const caller of baseCallers) {
+					if (!changedSet.has(caller.path)) addCaller(globalUnchangedCallerMap, caller);
+				}
+			}
+		}
+	}
+
+	// Build rule-and-operation grouped reviews.
+	const allRuleIds: string[] = [];
+	const seenRuleIds = new Set<string>();
+	for (const r of baseline.spec.rules) {
+		if (!seenRuleIds.has(r.id)) {
+			seenRuleIds.add(r.id);
+			allRuleIds.push(r.id);
+		}
+	}
+	for (const r of proposed.spec.rules) {
+		if (!seenRuleIds.has(r.id)) {
+			seenRuleIds.add(r.id);
+			allRuleIds.push(r.id);
+		}
+	}
+
+	const counts: ChangeReviewCounts = {
+		driftWarnings: 0,
+		changedExpectations: 0,
+		removedBaselineCases: 0,
+		addedCases: 0,
+		plannedCases: 0,
+		missingOrBrokenBindings: 0,
+		removedBindings: 0,
+		unmappedEntries: unmappedEntries.length,
+		contradictions: 0,
+		staleEvidence: 0,
+		missingEvidence: 0,
+		passingCases: 0,
+		unchangedCallers: 0,
+		candidateTests: 0,
+		removedBaselineSymbols: removedSymbols.length,
+	};
+
+	const countedBrokenBindingOps = new Set<string>();
+	const countedRemovedBindingOps = new Set<string>();
+	const ruleReviews: RuleReview[] = [];
+
+	for (const ruleId of allRuleIds) {
+		const baseRuleEntry = baseIdx.rules.get(ruleId);
+		const propRuleEntry = propIdx.rules.get(ruleId);
+		const baseRule = baseRuleEntry?.rule;
+		const propRule = propRuleEntry?.rule;
+
+		const ruleStatus: RuleReview["status"] = baseRule && propRule ? "unchanged" : propRule ? "added" : "removed";
+		const rationaleChanged = Boolean(baseRule && propRule && baseRule.rationale.trim() !== propRule.rationale.trim());
+
+		const opIds: string[] = [];
+		const seenOps = new Set<string>();
+		for (const opId of baseRule?.operations ?? []) {
+			if (!seenOps.has(opId)) {
+				seenOps.add(opId);
+				opIds.push(opId);
+			}
+		}
+		for (const opId of propRule?.operations ?? []) {
+			if (!seenOps.has(opId)) {
+				seenOps.add(opId);
+				opIds.push(opId);
+			}
+		}
+
+		const operationReviews: OperationReview[] = [];
+		let ruleHasDrift = ruleStatus === "removed" || rationaleChanged;
+
+		for (const opId of opIds) {
+			const propBinding = propOpBindingMap.get(opId);
+			const baseBinding = baseOpBindingMap.get(opId);
+			const baseRawTargets = baseRawBindingsByOp.get(opId) ?? [];
+			const baselineHadBinding = baseRawTargets.length > 0;
+
+			let bindingStatus: BindingReviewStatus;
+			let removedBaselineTargets: string[] = [];
+			if (!propRule?.operations.includes(opId)) {
+				bindingStatus = baselineHadBinding ? "removed-binding" : "planned";
+				removedBaselineTargets = baseRawTargets;
+			} else if (!propBinding || propBinding.status === "unbound") {
+				if (baselineHadBinding) {
+					bindingStatus = "removed-binding";
+					removedBaselineTargets = baseRawTargets;
+				} else {
+					bindingStatus = "planned";
+				}
+			} else if (propBinding.status === "missing") {
+				bindingStatus = "missing-binding";
+			} else if (propBinding.status === "ambiguous") {
+				bindingStatus = "ambiguous-binding";
+			} else {
+				bindingStatus = "bound";
+			}
+
+			const bindingIsDrift =
+				bindingStatus === "missing-binding" ||
+				bindingStatus === "ambiguous-binding" ||
+				bindingStatus === "removed-binding";
+
+			if (bindingStatus === "missing-binding" || bindingStatus === "ambiguous-binding") {
+				if (!countedBrokenBindingOps.has(opId)) {
+					countedBrokenBindingOps.add(opId);
+					counts.missingOrBrokenBindings++;
+				}
+			} else if (bindingStatus === "removed-binding") {
+				if (!countedRemovedBindingOps.has(opId)) {
+					countedRemovedBindingOps.add(opId);
+					counts.removedBindings++;
+				}
+			}
+
+			// Collect all case names for (ruleId, opId) across baseline and proposed.
+			const caseOrder: string[] = [];
+			const seenCases = new Set<string>();
+			const pushCaseName = (name: string) => {
+				const norm = name.trim();
+				if (!seenCases.has(norm)) {
+					seenCases.add(norm);
+					caseOrder.push(name);
+				}
+			};
+			for (const ex of baseRule?.examples ?? []) {
+				const ops = ex.operation ? [ex.operation] : (baseRule?.operations ?? []);
+				if (ops.includes(opId)) pushCaseName(ex.name);
+			}
+			for (const ex of propRule?.examples ?? []) {
+				const ops = ex.operation ? [ex.operation] : (propRule?.operations ?? []);
+				if (ops.includes(opId)) pushCaseName(ex.name);
+			}
+
+			const caseReviews: CaseReview[] = [];
+			let opHasDrift = bindingIsDrift;
+
+			for (const caseName of caseOrder) {
+				const key = caseKey(ruleId, opId, caseName);
+				const baseCase = baseIdx.cases.get(key);
+				const propCase = propIdx.cases.get(key);
+				const ev = evalByKey.get(key);
+
+				if (baseCase && !propCase) {
+					// Removed baseline case — always drift even when proposed suite is green!
+					counts.removedBaselineCases++;
+					opHasDrift = true;
+					caseReviews.push({
+						ruleId,
+						operation: opId,
+						caseName,
+						kind: "removed-baseline-case",
+						isDrift: true,
+						baselineSource: baseCase.expectedSource ?? baseCase.caseSource,
+						baselineInput: baseCase.example.input,
+						baselineExpected: baseCase.example.expected,
+						proposedSuiteGreen: propEval.passed,
+						detail: propEval.passed
+							? "baseline case removed while proposed suite passes; review whether this decision should be reversed"
+							: "baseline case removed from proposed spec",
+					});
+					continue;
+				}
+
+				if (baseCase && propCase) {
+					const inputChanged = canonicalJson(baseCase.example.input) !== canonicalJson(propCase.example.input);
+					const expectedChanged = canonicalJson(baseCase.example.expected) !== canonicalJson(propCase.example.expected);
+
+					if (inputChanged || expectedChanged) {
+						counts.changedExpectations++;
+						opHasDrift = true;
+						const kind: CaseReviewKind =
+							inputChanged && expectedChanged
+								? "input-and-expectation-changed"
+								: expectedChanged
+									? "expectation-changed"
+									: "input-changed";
+						const contradictsBaseline =
+							ev?.actual !== undefined && canonicalJson(ev.actual) !== canonicalJson(baseCase.example.expected);
+						caseReviews.push({
+							ruleId,
+							operation: opId,
+							caseName,
+							kind,
+							isDrift: true,
+							baselineSource: expectedChanged
+								? (baseCase.expectedSource ?? baseCase.caseSource)
+								: (baseCase.inputSource ?? baseCase.caseSource),
+							baselineInput: baseCase.example.input,
+							baselineExpected: baseCase.example.expected,
+							proposedSource: expectedChanged
+								? (propCase.expectedSource ?? propCase.caseSource)
+								: (propCase.inputSource ?? propCase.caseSource),
+							proposedInput: propCase.example.input,
+							proposedExpected: propCase.example.expected,
+							proposedOutcome: ev?.outcome,
+							proposedSuiteGreen: propEval.passed,
+							contradictsBaseline,
+							actual: ev?.actual,
+							evidenceSource: ev?.source,
+							staleReasons: ev?.staleReasons,
+							expectedSpecRevision: ev?.specRevision,
+							observedSpecRevision: ev?.observedSpecRevision,
+							expectedSourceRevision: ev?.sourceRevision,
+							observedSourceRevision: ev?.observedSourceRevision,
+							detail:
+								ev?.outcome === "pass" && contradictsBaseline
+									? "proposed suite passes against the changed expectation, contradicting the approved baseline"
+									: ev?.message,
+						});
+						continue;
+					}
+				}
+
+				// Case exists in proposed (either unchanged from baseline, or newly added).
+				const isNewCase = !baseCase && Boolean(propCase);
+				if (isNewCase) counts.addedCases++;
+
+				if (bindingStatus === "planned" && (!ev || ev.outcome === "missing")) {
+					counts.plannedCases++;
+					caseReviews.push({
+						ruleId,
+						operation: opId,
+						caseName,
+						kind: "planned",
+						isDrift: false,
+						isNewCase,
+						proposedSource: propCase?.expectedSource ?? propCase?.caseSource,
+						proposedInput: propCase?.example.input,
+						proposedExpected: propCase?.example.expected,
+						proposedOutcome: "missing",
+						detail: "planned work (unbound operation, no implementation evidence yet)",
+					});
+					continue;
+				}
+
+				const outcome = ev?.outcome ?? "missing";
+				if (outcome === "pass") {
+					counts.passingCases++;
+					caseReviews.push({
+						ruleId,
+						operation: opId,
+						caseName,
+						kind: "passing",
+						isDrift: false,
+						isNewCase,
+						baselineSource: baseCase?.expectedSource ?? baseCase?.caseSource,
+						proposedSource: propCase?.expectedSource ?? propCase?.caseSource,
+						proposedInput: propCase?.example.input,
+						proposedExpected: propCase?.example.expected,
+						proposedOutcome: "pass",
+						actual: ev?.actual,
+						evidenceSource: ev?.source,
+					});
+				} else if (outcome === "mismatch") {
+					counts.contradictions++;
+					opHasDrift = true;
+					caseReviews.push({
+						ruleId,
+						operation: opId,
+						caseName,
+						kind: "contradiction",
+						isDrift: true,
+						isNewCase,
+						baselineSource: baseCase?.expectedSource ?? baseCase?.caseSource,
+						proposedSource: propCase?.expectedSource ?? propCase?.caseSource,
+						proposedInput: propCase?.example.input,
+						proposedExpected: propCase?.example.expected,
+						proposedOutcome: "mismatch",
+						actual: ev?.actual,
+						evidenceSource: ev?.source,
+						detail: ev?.message,
+					});
+				} else if (outcome === "stale") {
+					counts.staleEvidence++;
+					opHasDrift = true;
+					caseReviews.push({
+						ruleId,
+						operation: opId,
+						caseName,
+						kind: "stale-evidence",
+						isDrift: true,
+						isNewCase,
+						baselineSource: baseCase?.expectedSource ?? baseCase?.caseSource,
+						proposedSource: propCase?.expectedSource ?? propCase?.caseSource,
+						proposedInput: propCase?.example.input,
+						proposedExpected: propCase?.example.expected,
+						proposedOutcome: "stale",
+						actual: ev?.actual,
+						evidenceSource: ev?.source,
+						staleReasons: ev?.staleReasons,
+						expectedSpecRevision: ev?.specRevision,
+						observedSpecRevision: ev?.observedSpecRevision,
+						expectedSourceRevision: ev?.sourceRevision,
+						observedSourceRevision: ev?.observedSourceRevision,
+						detail: ev?.message,
+					});
+				} else {
+					counts.missingEvidence++;
+					opHasDrift = true;
+					caseReviews.push({
+						ruleId,
+						operation: opId,
+						caseName,
+						kind: "missing-evidence",
+						isDrift: true,
+						isNewCase,
+						baselineSource: baseCase?.expectedSource ?? baseCase?.caseSource,
+						proposedSource: propCase?.expectedSource ?? propCase?.caseSource,
+						proposedInput: propCase?.example.input,
+						proposedExpected: propCase?.example.expected,
+						proposedOutcome: outcome,
+						evidenceSource: ev?.source,
+						detail: ev?.message,
+					});
+				}
+			}
+
+			// Collect affected unchanged callers and candidate tests for this operation's bound entry point(s).
+			const opCallerMap = new Map<string, UnchangedCaller>();
+			const opTests: OperationReview["candidateTests"] = [];
+			const seenOpTests = new Set<string>();
+
+			const entrySymbols = (propBinding?.entries ?? [])
+				.map((e) => e.symbol)
+				.filter((s): s is SymbolInfo => s !== undefined);
+
+			if (proposed.graph && entrySymbols.length > 0) {
+				for (const sym of entrySymbols) {
+					const symTouched = changedSet.has(sym.path) || opHasDrift;
+					if (symTouched) {
+						for (const edge of proposed.graph.callers(sym, 50)) {
+							if (changedSet.has(edge.path)) continue;
+							if (
+								edge.symbol &&
+								(edge.symbol.kind === "test" || edge.symbol.kind === "hook" || edge.symbol.kind === "suite")
+							) {
+								continue;
+							}
+							const caller: UnchangedCaller = {
+								symbol: edge.symbol,
+								path: edge.path,
+								line: edge.line,
+								resolution: edge.resolution,
+								via: sym.qualifiedName,
+							};
+							addCaller(opCallerMap, caller);
+							addCaller(globalUnchangedCallerMap, caller);
+						}
+					}
+					const testImpact = proposed.graph.testImpact(sym, depth);
+					for (const t of testImpact.tests) {
+						const tKey = `${t.test.path}\0${t.test.qualifiedName}\0${t.test.startLine}`;
+						if (seenOpTests.has(tKey)) continue;
+						seenOpTests.add(tKey);
+						opTests.push({
+							path: t.test.path,
+							qualifiedName: t.test.qualifiedName,
+							startLine: t.test.startLine,
+							resolution: t.resolution,
+						});
+					}
+				}
+			}
+
+			// If the operation's baseline symbol was removed, attach its baseline callers too!
+			if (
+				baseline.graph &&
+				baseBinding &&
+				(bindingStatus === "missing-binding" || bindingStatus === "removed-binding")
+			) {
+				for (const entry of baseBinding.entries) {
+					if (!entry.symbol) continue;
+					for (const edge of baseline.graph.callers(entry.symbol, 50)) {
+						if (changedSet.has(edge.path)) continue;
+						const caller: UnchangedCaller = {
+							symbol: edge.symbol,
+							path: edge.path,
+							line: edge.line,
+							resolution: edge.resolution,
+							via: entry.symbol.qualifiedName,
+							fromBaseline: true,
+						};
+						addCaller(opCallerMap, caller);
+						addCaller(globalUnchangedCallerMap, caller);
+					}
+				}
+			}
+
+			if (opHasDrift) ruleHasDrift = true;
+			operationReviews.push({
+				operation: opId,
+				title: propIdx.opTitles.get(opId) ?? baseIdx.opTitles.get(opId) ?? opId,
+				bindingStatus,
+				isDrift: opHasDrift,
+				entries: propBinding?.entries ?? [],
+				removedBaselineTargets,
+				cases: caseReviews,
+				unchangedCallers: [...opCallerMap.values()],
+				candidateTests: opTests,
+			});
+		}
+
+		const finalStatus: RuleReview["status"] =
+			ruleStatus === "unchanged" &&
+			(rationaleChanged ||
+				operationReviews.some((o) =>
+					o.cases.some(
+						(c) =>
+							c.kind === "removed-baseline-case" ||
+							c.kind === "expectation-changed" ||
+							c.kind === "input-changed" ||
+							c.kind === "input-and-expectation-changed" ||
+							c.isNewCase,
+					),
+				))
+				? "modified"
+				: ruleStatus;
+
+		ruleReviews.push({
+			ruleId,
+			title: propRule?.title ?? baseRule?.title ?? ruleId,
+			rationale: propRule?.rationale ?? baseRule?.rationale ?? "",
+			status: finalStatus,
+			rationaleChanged,
+			baselineRationale: rationaleChanged ? baseRule?.rationale : undefined,
+			baselineSource: baseRuleEntry?.source,
+			proposedSource: propRuleEntry?.source,
+			hasDrift: ruleHasDrift,
+			operations: operationReviews,
+		});
+	}
+
+	// Sort rules so drifted rules always appear first under tight token budgets.
+	ruleReviews.sort((a, b) => Number(b.hasDrift) - Number(a.hasDrift));
+
+	const unchangedCallers = [...globalUnchangedCallerMap.values()].sort(
+		(a, b) => a.path.localeCompare(b.path) || a.line - b.line,
+	);
+	counts.unchangedCallers = unchangedCallers.length;
+
+	const candidateTestKeys = new Set<string>();
+	for (const r of ruleReviews) {
+		for (const op of r.operations) {
+			for (const t of op.candidateTests) candidateTestKeys.add(`${t.path}\0${t.qualifiedName}\0${t.startLine}`);
+		}
+	}
+	if (affected) {
+		for (const t of [...affected.tests, ...affected.inferredTests]) {
+			candidateTestKeys.add(`${t.test.path}\0${t.test.qualifiedName}\0${t.test.startLine}`);
+		}
+	}
+	counts.candidateTests = candidateTestKeys.size;
+
+	counts.driftWarnings =
+		counts.changedExpectations +
+		counts.removedBaselineCases +
+		counts.missingOrBrokenBindings +
+		counts.removedBindings +
+		counts.unmappedEntries +
+		counts.contradictions +
+		counts.staleEvidence +
+		counts.missingEvidence +
+		counts.removedBaselineSymbols +
+		ruleReviews.filter((r) => r.rationaleChanged).length;
+
+	const hasDrift = counts.driftWarnings > 0;
+
+	// Build relevant docs and decision pointers without turning untouched Markdown files into drift warnings.
+	const docs: DocPointer[] = [];
+	const seenDocs = new Set<string>();
+	const addDoc = (path: string | undefined, reason: DocPointer["reason"]) => {
+		if (!path) return;
+		const norm = normalizePath(path);
+		if (!norm || seenDocs.has(norm)) return;
+		seenDocs.add(norm);
+		docs.push({ path: norm, reason });
+	};
+	addDoc(proposed.specFile, "spec");
+	addDoc(proposed.bindingsFile, "bindings");
+	for (const docPath of input.docs ?? []) {
+		addDoc(docPath, "decision");
+	}
+	for (const changed of changedFiles) {
+		if (isMarkdownDoc(changed)) {
+			addDoc(changed, /decision/i.test(changed) ? "decision" : "changed-doc");
+		}
+	}
+
+	return {
+		baselineLabel: baseline.label ?? baseline.specFile ?? "baseline",
+		proposedLabel: proposed.label ?? proposed.specFile ?? "proposed",
+		baselineSpecRevision: baselineSpecRev,
+		proposedSpecRevision: proposedSpecRev,
+		baselineSourceRevision: baseline.sourceRevision,
+		proposedSourceRevision: proposed.sourceRevision,
+		proposedSuiteGreen: propEval.passed,
+		hasDrift,
+		changedFiles,
+		declaredScope,
+		counts,
+		rules: ruleReviews,
+		unmappedEntries,
+		removedSymbols,
+		affected,
+		unchangedCallers,
+		docs,
+	};
+}
+
+function boundedJson(value: JsonValue, maxChars = 180): string {
+	const raw = canonicalJson(value);
+	return raw.length <= maxChars ? raw : `${raw.slice(0, maxChars - 1)}…`;
+}
+
+/**
+ * Renders a local, bounded change review report grouped by rule and operation.
+ * Fits within `maxTokens` using `Out` and explicitly announces any omitted items.
+ */
+export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000): string {
+	const c = report.counts;
+	const verdict = report.hasDrift
+		? `DRIFT DETECTED (${c.driftWarnings} warning${c.driftWarnings === 1 ? "" : "s"})`
+		: "NO DRIFT DETECTED";
+
+	const out = new Out(maxTokens).add(
+		`Change review: ${report.baselineLabel} → ${report.proposedLabel} — ${verdict}`,
+		`  spec drift: ${c.changedExpectations} changed · ${c.removedBaselineCases} removed baseline · ${c.addedCases} added · ${c.plannedCases} planned`,
+		`  bindings & scope: ${c.missingOrBrokenBindings} broken · ${c.removedBindings} removed · ${c.unmappedEntries} unmapped entry(ies)`,
+		`  evidence: ${c.contradictions} contradiction(s) · ${c.staleEvidence} stale · ${c.missingEvidence} missing · ${c.passingCases} passing (proposed suite: ${report.proposedSuiteGreen ? "green" : "not green"})`,
+		`  impact: ${c.unchangedCallers} unchanged caller(s) · ${c.candidateTests} candidate test(s) · ${c.removedBaselineSymbols} removed baseline symbol(s)`,
+	);
+
+	// Collect renderable blocks in priority order (drifted rules first, then unmapped entries, removed symbols, impact & docs).
+	const blocks: string[] = [];
+
+	for (const rule of report.rules) {
+		const lines: string[] = [];
+		const statusLabel = rule.hasDrift ? `${rule.status}, drift` : rule.status;
+		lines.push("");
+		lines.push(`rule ${rule.ruleId} — ${rule.title} [${statusLabel}]`);
+		const sourceRef = rule.proposedSource ?? rule.baselineSource;
+		if (sourceRef) lines.push(`  decision source: ${sourceRef}`);
+		const rationaleLine = rule.rationale.trim().split("\n")[0] ?? "";
+		if (rationaleLine) lines.push(`  rationale: ${rationaleLine}`);
+		if (rule.rationaleChanged) {
+			lines.push(`  [rationale-changed] baseline: ${(rule.baselineRationale ?? "").trim().split("\n")[0] ?? ""}`);
+		}
+
+		for (const op of rule.operations) {
+			lines.push(`  operation ${op.operation} [${op.bindingStatus}] — ${op.title}`);
+			if (op.bindingStatus === "bound") {
+				for (const entry of op.entries) {
+					if (entry.symbol) {
+						lines.push(
+							`    entry: ${entry.symbol.path}:${entry.symbol.qualifiedName} (${entry.symbol.path}:${entry.symbol.startLine})`,
+						);
+					}
+				}
+			} else if (op.bindingStatus === "removed-binding") {
+				lines.push(`    [removed-binding] previously bound to: ${op.removedBaselineTargets.join(", ")}`);
+			} else if (op.bindingStatus === "missing-binding" || op.bindingStatus === "ambiguous-binding") {
+				for (const entry of op.entries) {
+					if (entry.status !== "bound") {
+						lines.push(`    [${op.bindingStatus}] ${entry.target}${entry.reason ? ` — ${entry.reason}` : ""}`);
+						for (const cand of entry.candidates.slice(0, 3)) {
+							lines.push(`      candidate: ${cand.path}:${cand.qualifiedName} (${cand.path}:${cand.startLine})`);
+						}
+					}
+				}
+			} else {
+				lines.push("    binding: unbound (planned work)");
+			}
+
+			for (const item of op.cases) {
+				lines.push(...formatCaseReviewLines(item));
+			}
+
+			if (op.unchangedCallers.length > 0) {
+				lines.push("    affected unchanged callers:");
+				for (const caller of op.unchangedCallers.slice(0, 8)) {
+					const tag = caller.resolution !== "exact" ? " [inferred]" : "";
+					const who = caller.symbol ? caller.symbol.qualifiedName : "(file level)";
+					const baseTag = caller.fromBaseline ? " (baseline)" : "";
+					lines.push(`      - ${caller.path}:${caller.line} ${who}${tag}${baseTag} -> ${caller.via}`);
+				}
+				if (op.unchangedCallers.length > 8) {
+					lines.push(`      … ${op.unchangedCallers.length - 8} more unchanged caller(s)`);
+				}
+			}
+
+			if (op.candidateTests.length > 0) {
+				lines.push("    relevant tests:");
+				for (const t of op.candidateTests.slice(0, 6)) {
+					const tag = t.resolution !== "exact" ? " [inferred]" : "";
+					lines.push(`      - ${t.path}:${t.startLine} ${t.qualifiedName}${tag}`);
+				}
+				if (op.candidateTests.length > 6) {
+					lines.push(`      … ${op.candidateTests.length - 6} more candidate test(s)`);
+				}
+			}
+		}
+
+		blocks.push(lines.join("\n"));
+	}
+
+	if (report.unmappedEntries.length > 0) {
+		const lines = ["", "Declared scope — new unmapped entries (review whether any rule applies):"];
+		for (const u of report.unmappedEntries) {
+			lines.push(
+				`  [unmapped-entry] ${u.symbol.path}:${u.symbol.qualifiedName} (${u.symbol.kind}, ${u.symbol.path}:${u.symbol.startLine}; scope: ${u.scopeMatch})`,
+			);
+		}
+		blocks.push(lines.join("\n"));
+	}
+
+	if (report.removedSymbols.length > 0) {
+		const lines = ["", "Removed symbols from baseline:"];
+		for (const rem of report.removedSymbols) {
+			const boundNote = rem.wasBoundOperations.length > 0 ? ` [was bound: ${rem.wasBoundOperations.join(", ")}]` : "";
+			lines.push(
+				`  [removed-symbol] ${rem.symbol.path}:${rem.symbol.qualifiedName} (${rem.symbol.kind}, ${rem.symbol.path}:${rem.symbol.startLine})${boundNote}`,
+			);
+			for (const caller of rem.baselineCallers.slice(0, 5)) {
+				const tag = caller.resolution !== "exact" ? " [inferred]" : "";
+				const who = caller.symbol ? caller.symbol.qualifiedName : "(file level)";
+				lines.push(`    baseline caller: ${caller.path}:${caller.line} ${who}${tag}`);
+			}
+		}
+		blocks.push(lines.join("\n"));
+	}
+
+	// Global affected unchanged callers & tests/setup/fallbacks from #5.
+	if (report.unchangedCallers.length > 0 || (report.affected && hasAffectedExtras(report.affected))) {
+		const lines = ["", "Affected unchanged callers & test signals:"];
+		for (const caller of report.unchangedCallers.slice(0, 12)) {
+			const tag = caller.resolution !== "exact" ? " [inferred]" : "";
+			const who = caller.symbol ? caller.symbol.qualifiedName : "(file level)";
+			lines.push(`  caller: ${caller.path}:${caller.line} ${who}${tag} -> ${caller.via}`);
+		}
+		if (report.unchangedCallers.length > 12) {
+			lines.push(`  … ${report.unchangedCallers.length - 12} more unchanged caller(s)`);
+		}
+		if (report.affected) {
+			for (const t of [...report.affected.tests, ...report.affected.inferredTests].slice(0, 10)) {
+				const tag = t.resolution !== "exact" ? " [inferred]" : "";
+				lines.push(`  test: ${t.test.path}:${t.test.startLine} ${t.test.qualifiedName}${tag}`);
+			}
+			for (const s of report.affected.sharedSetup.slice(0, 5)) {
+				const tag = s.resolution !== "exact" ? " [inferred]" : "";
+				const who = s.hook ? s.hook.qualifiedName : "(file-level setup)";
+				lines.push(`  shared setup: ${s.path}:${s.line} ${who}${tag} (${s.candidateTests.length} candidate test(s))`);
+			}
+			for (const f of report.affected.fallbacks.slice(0, 5)) {
+				const tag = f.resolution !== "exact" ? " [inferred]" : "";
+				lines.push(
+					`  fallback: ${f.fallback.path}:${f.fallback.startLine} ${f.fallback.reason} (${f.fallback.runner})${tag}`,
+				);
+			}
+		}
+		blocks.push(lines.join("\n"));
+	}
+
+	if (report.docs.length > 0) {
+		const lines = ["", "Relevant docs & decisions:"];
+		for (const d of report.docs) {
+			lines.push(`  - ${d.path} (${d.reason})`);
+		}
+		blocks.push(lines.join("\n"));
+	}
+
+	let omitted = 0;
+	for (let i = 0; i < blocks.length; i++) {
+		if (!out.fit(blocks[i] as string)) {
+			omitted = blocks.length - i;
+			break;
+		}
+	}
+
+	if (omitted > 0) {
+		out.add(`… ${omitted} section(s) omitted (budget reached; raise --max-tokens to inspect the rest)`);
+	}
+	out.fit("\nLocal read-only review report; static paths do not prove runtime coverage.");
+	return out.toString();
+}
+
+function hasAffectedExtras(affected: AffectedResult): boolean {
+	return (
+		affected.tests.length > 0 ||
+		affected.inferredTests.length > 0 ||
+		affected.sharedSetup.length > 0 ||
+		affected.fallbacks.length > 0
+	);
+}
+
+function formatCaseReviewLines(item: CaseReview): string[] {
+	const newTag = item.isNewCase ? " (new)" : "";
+	const lines = [`    • [${item.kind}] ${item.caseName}${newTag}`];
+
+	if (item.kind === "removed-baseline-case") {
+		if (item.baselineSource) lines.push(`      baseline source:   ${item.baselineSource}`);
+		if (item.baselineInput !== undefined) lines.push(`      baseline input:    ${boundedJson(item.baselineInput)}`);
+		if (item.baselineExpected !== undefined) {
+			lines.push(`      baseline expected: ${boundedJson(item.baselineExpected)}`);
+		}
+		if (item.detail) lines.push(`      note: ${item.detail}`);
+		return lines;
+	}
+
+	if (
+		item.kind === "expectation-changed" ||
+		item.kind === "input-changed" ||
+		item.kind === "input-and-expectation-changed"
+	) {
+		const baseLoc = item.baselineSource ? ` (${item.baselineSource})` : "";
+		const propLoc = item.proposedSource ? ` (${item.proposedSource})` : "";
+		if (item.kind !== "expectation-changed") {
+			if (item.baselineInput !== undefined)
+				lines.push(`      baseline input${baseLoc}:    ${boundedJson(item.baselineInput)}`);
+			if (item.proposedInput !== undefined)
+				lines.push(`      proposed input${propLoc}:    ${boundedJson(item.proposedInput)}`);
+		}
+		if (item.kind !== "input-changed") {
+			if (item.baselineExpected !== undefined) {
+				lines.push(`      baseline expected${baseLoc}: ${boundedJson(item.baselineExpected)}`);
+			}
+			if (item.proposedExpected !== undefined) {
+				lines.push(`      proposed expected${propLoc}: ${boundedJson(item.proposedExpected)}`);
+			}
+		}
+		if (item.proposedOutcome) {
+			const greenNote =
+				item.contradictsBaseline && item.proposedOutcome === "pass"
+					? " (proposed suite green; contradicts baseline)"
+					: "";
+			lines.push(`      proposed evidence: ${item.proposedOutcome}${greenNote}`);
+		}
+		if (item.actual !== undefined) lines.push(`      observed actual:   ${boundedJson(item.actual)}`);
+		if (item.evidenceSource) lines.push(`      evidence source:   ${item.evidenceSource}`);
+		return lines;
+	}
+
+	if (item.kind === "contradiction") {
+		if (item.proposedExpected !== undefined) lines.push(`      expected: ${boundedJson(item.proposedExpected)}`);
+		if (item.actual !== undefined) lines.push(`      actual:   ${boundedJson(item.actual)}`);
+		if (item.evidenceSource) lines.push(`      source:   ${item.evidenceSource}`);
+		return lines;
+	}
+
+	if (item.kind === "stale-evidence") {
+		if (item.staleReasons?.includes("spec-revision")) {
+			lines.push(`      spec revision:   current=${item.expectedSpecRevision} observed=${item.observedSpecRevision}`);
+		}
+		if (item.staleReasons?.includes("source-revision")) {
+			lines.push(
+				`      source revision: current=${item.expectedSourceRevision} observed=${item.observedSourceRevision}`,
+			);
+		}
+		if (item.evidenceSource) lines.push(`      source: ${item.evidenceSource}`);
+		return lines;
+	}
+
+	if (item.kind === "missing-evidence" || item.kind === "planned") {
+		if (item.detail) lines.push(`      detail: ${item.detail}`);
+		return lines;
+	}
+
+	return lines;
+}
+
+const DIR_DIFF_EXCLUDES = new Set([
+	".git",
+	INDEX_DIR,
+	"node_modules",
+	"vendor",
+	"dist",
+	"build",
+	"out",
+	"coverage",
+	".next",
+]);
+
+function walkFilesMap(root: string): Map<string, Buffer> {
+	const files = new Map<string, Buffer>();
+	const visit = (dir: string) => {
+		let entries: string[];
+		try {
+			entries = readdirSync(dir);
+		} catch {
+			return;
+		}
+		for (const name of entries) {
+			if (DIR_DIFF_EXCLUDES.has(name)) continue;
+			const abs = join(dir, name);
+			let st: ReturnType<typeof lstatSync>;
+			try {
+				st = lstatSync(abs);
+			} catch {
+				continue;
+			}
+			if (st.isDirectory()) visit(abs);
+			else if (st.isFile()) {
+				files.set(relative(root, abs).replace(/\\/g, "/"), readFileSync(abs));
+			}
+		}
+	};
+	visit(root);
+	return files;
+}
+
+/** Computes sorted relative paths that were added, modified, or deleted between two local revision directories. */
+export function diffDirectoryFiles(baseDir: string, proposedDir: string): string[] {
+	const baseFiles = walkFilesMap(resolve(baseDir));
+	const propFiles = walkFilesMap(resolve(proposedDir));
+	const allPaths = new Set([...baseFiles.keys(), ...propFiles.keys()]);
+	const changed: string[] = [];
+	for (const rel of allPaths) {
+		const a = baseFiles.get(rel);
+		const b = propFiles.get(rel);
+		if (!a || !b || Buffer.compare(a, b) !== 0) changed.push(rel);
+	}
+	return changed.sort();
+}
+
+/** Read-only git helper: lists files changed between `baseRef` and the current working tree (never switches branches). */
+export function listGitChangedFiles(projectDir: string, baseRef: string): string[] {
+	const root = resolve(projectDir);
+	const diff = Bun.spawnSync(["git", "diff", "--name-only", baseRef], {
+		cwd: root,
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	if (diff.exitCode !== 0) {
+		throw new Error(`git diff against "${baseRef}" failed: ${diff.stderr.toString("utf8").trim()}`);
+	}
+	const changed = new Set<string>(
+		diff.stdout
+			.toString("utf8")
+			.split("\n")
+			.map((s) => normalizePath(s))
+			.filter((p) => p && p !== INDEX_DIR && !p.startsWith(`${INDEX_DIR}/`)),
+	);
+
+	const untracked = Bun.spawnSync(["git", "ls-files", "--others", "--exclude-standard"], {
+		cwd: root,
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	if (untracked.exitCode === 0) {
+		for (const line of untracked.stdout.toString("utf8").split("\n")) {
+			const p = normalizePath(line);
+			if (p && p !== INDEX_DIR && !p.startsWith(`${INDEX_DIR}/`)) changed.add(p);
+		}
+	}
+	return [...changed].sort();
+}
+
+/** Read-only git helper: reads a single file from `baseRef` via `git show` (never touches the working tree). */
+export function readGitFileAtRef(projectDir: string, baseRef: string, relPath: string): string | undefined {
+	const norm = normalizePath(relPath);
+	const res = Bun.spawnSync(["git", "show", `${baseRef}:${norm}`], {
+		cwd: resolve(projectDir),
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	if (res.exitCode !== 0) return undefined;
+	return res.stdout.toString("utf8");
+}
+
+/**
+ * Read-only git helper: exports `baseRef` into an isolated temp directory via `git archive | tar`
+ * so Astrograph can index the baseline without ever touching the checked-out branch or working tree.
+ */
+export function extractGitRefToTemp(
+	projectDir: string,
+	baseRef: string,
+): { dir: string; revision: string; cleanup: () => void } {
+	const root = resolve(projectDir);
+	const revRes = Bun.spawnSync(["git", "rev-parse", "--verify", `${baseRef}^{commit}`], {
+		cwd: root,
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	if (revRes.exitCode !== 0) {
+		throw new Error(`invalid git baseline ref "${baseRef}": ${revRes.stderr.toString("utf8").trim()}`);
+	}
+	const sha = revRes.stdout.toString("utf8").trim();
+	const tempDir = mkdtempSync(join(tmpdir(), "astrograph-review-base-"));
+	try {
+		const archive = Bun.spawnSync(["git", "archive", "--format=tar", sha], {
+			cwd: root,
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		if (archive.exitCode !== 0) {
+			throw new Error(`git archive failed for "${baseRef}": ${archive.stderr.toString("utf8").trim()}`);
+		}
+		const tar = Bun.spawnSync(["tar", "-xf", "-", "-C", tempDir], {
+			stdin: archive.stdout,
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		if (tar.exitCode !== 0) {
+			throw new Error(`failed to extract baseline archive: ${tar.stderr.toString("utf8").trim()}`);
+		}
+		return {
+			dir: tempDir,
+			revision: `git:${sha}`,
+			cleanup: () => {
+				if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
+			},
+		};
+	} catch (error) {
+		rmSync(tempDir, { recursive: true, force: true });
+		throw error;
+	}
+}

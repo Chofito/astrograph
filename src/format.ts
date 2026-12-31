@@ -1,4 +1,5 @@
 import type {
+	AffectedResult,
 	ContextEntry,
 	Edge,
 	ExploreFile,
@@ -242,6 +243,108 @@ export function formatImpact(
 		);
 	}
 	alsoMatches(out, lookup);
+	return out.toString();
+}
+
+/** Compact bounded summary lines for `affected`, reusable by change-review reports (#36). */
+export function formatAffectedSummary(result: AffectedResult): string[] {
+	const preview = (list: string[], max = 5) =>
+		list.length <= max ? list.join(", ") : `${list.slice(0, max).join(", ")} (+${list.length - max} more)`;
+	const lines: string[] = [];
+	if (result.files.length > 0) {
+		lines.push(
+			`Affected by ${result.files.length} indexed file(s) (${preview(result.files)}):`,
+			`  dependents: ${result.dependents.length} exact, ${result.inferredDependents.length} inferred` +
+				` · candidate tests: ${result.tests.length} exact, ${result.inferredTests.length} inferred` +
+				` · shared setup: ${result.sharedSetup.length}` +
+				` · unsupported/fallback: ${result.fallbacks.length}`,
+		);
+	} else {
+		lines.push("No indexed files matched the input paths.");
+	}
+	if (result.missing.length > 0) {
+		lines.push(
+			`  missing/unindexed (${result.missing.length}): ${preview(result.missing)} — missing or deleted files never imply safe test omission.`,
+		);
+	}
+	return lines;
+}
+
+export function formatAffected(result: AffectedResult, page: Page, maxTokens: number): string {
+	const out = new Out(maxTokens).add(...formatAffectedSummary(result));
+
+	type Row = { section: string; text: string };
+	const rows: Row[] = [];
+	const reason = (depth: number, via: SymbolInfo, seed: SymbolInfo, line: number, inferred: boolean) => {
+		const prefix = inferred ? "inferred " : "";
+		if (depth === 1) return `${prefix}direct reference to ${via.qualifiedName} at :${line}`;
+		return `${prefix}depth ${depth} via ${via.qualifiedName} → ${seed.qualifiedName}`;
+	};
+
+	for (const d of result.dependents) {
+		rows.push({
+			section: "\nDependents (exact):",
+			text: `  ${d.symbol.path}:${d.symbol.startLine}  ${d.symbol.kind} ${d.symbol.qualifiedName}  #${d.symbol.id}  (${reason(d.depth, d.via, d.seed, d.line, false)})`,
+		});
+	}
+	for (const t of result.tests) {
+		rows.push({
+			section: "\nCandidate tests (exact):",
+			text: `  ${t.test.path}:${t.test.startLine}  test ${t.test.qualifiedName}  #${t.test.id}  (${reason(t.depth, t.via, t.seed, t.line, false)})`,
+		});
+	}
+	for (const d of result.inferredDependents) {
+		rows.push({
+			section: "\nInferred paths [inferred]:",
+			text: `  ${d.symbol.path}:${d.symbol.startLine}  ${d.symbol.kind} ${d.symbol.qualifiedName}  #${d.symbol.id}  [inferred] (${reason(d.depth, d.via, d.seed, d.line, true)})`,
+		});
+	}
+	for (const t of result.inferredTests) {
+		rows.push({
+			section: "\nInferred paths [inferred]:",
+			text: `  ${t.test.path}:${t.test.startLine}  test ${t.test.qualifiedName}  #${t.test.id}  [inferred] (${reason(t.depth, t.via, t.seed, t.line, true)})`,
+		});
+	}
+	for (const s of result.sharedSetup) {
+		const who = s.hook ? `${s.hook.kind} ${s.hook.qualifiedName}  #${s.hook.id}` : "(file-level setup)";
+		const inferred = s.resolution !== "exact";
+		const tag = inferred ? "  [inferred]" : "";
+		const scopeLabel = s.scope === "suite" && s.suite ? `suite ${s.suite.qualifiedName}` : "file scope";
+		rows.push({
+			section: "\nShared setup (uncertain — execution not asserted):",
+			text: `  ${s.path}:${s.line}  ${who}${tag}  (${scopeLabel}, ${s.candidateTests.length} candidate test(s); ${reason(s.depth, s.via, s.seed, s.line, inferred)})`,
+		});
+	}
+	for (const f of result.fallbacks) {
+		const fb = f.fallback;
+		const range = fb.startLine === fb.endLine ? `${fb.startLine}` : `${fb.startLine}-${fb.endLine}`;
+		const suiteNote = fb.suite ? `, suite ${fb.suite.qualifiedName}` : "";
+		const inferred = f.resolution !== "exact";
+		const tag = inferred ? "  [inferred]" : "";
+		rows.push({
+			section: "\nUnsupported / dynamic test fallbacks:",
+			text: `  ${fb.path}:${range}  ${fb.reason} (${fb.runner}, ${fb.kind}${suiteNote})${tag}  (${reason(f.depth, f.via, f.seed, f.line, inferred)})`,
+		});
+	}
+
+	if (rows.length === 0) {
+		if (result.files.length > 0) {
+			out.add(
+				"",
+				"No static references found for the indexed file(s). No static path does not imply tests can be skipped.",
+			);
+		}
+		return out.toString();
+	}
+
+	renderList(
+		out,
+		rows,
+		page,
+		(r) => r.text,
+		(r) => r.section,
+	);
+	out.fit("\nStatic reachability only (not runtime coverage); never omit tests solely on a missing path.");
 	return out.toString();
 }
 

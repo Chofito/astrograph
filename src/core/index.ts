@@ -1,6 +1,11 @@
 export type { Config } from "./config";
 export { INDEX_DIR, loadConfig } from "./config";
 export type {
+	AffectedDependent,
+	AffectedFallback,
+	AffectedResult,
+	AffectedSetup,
+	AffectedTest,
 	ContextEntry,
 	Edge,
 	ExploreFile,
@@ -8,10 +13,14 @@ export type {
 	ImpactEntry,
 	Lookup,
 	Status,
+	StrictSymbolResolution,
 	SymbolInfo,
+	TestCase,
+	TestFallbackInfo,
+	TestImpact,
 	TraceStep,
 } from "./graph";
-export { Graph } from "./graph";
+export { Graph, splitPathQualifiedSymbol } from "./graph";
 export type { SyncResult } from "./indexer";
 export type { Resolution } from "./link";
 export { findProjectRoot, NotIndexedError, Project } from "./project";

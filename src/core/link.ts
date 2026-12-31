@@ -40,6 +40,7 @@ const TYPES = new Set(["class", "interface", "trait", "enum", "type"]);
 const RENDERABLE = new Set(["function", "class", "constant", "variable"]);
 const VALUES = new Set(["function", "class", "constant", "variable", "enum"]);
 const MEMBER_KINDS = new Set(["method", "property", "constant"]);
+const TEST_KINDS = new Set(["suite", "test", "hook"]);
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 
 /** Runtime globals: calls on or to these leave the project. */
@@ -139,6 +140,7 @@ class Linker {
 			.query<SymbolRow, []>("SELECT id, file_id, parent_id, name, qualified_name, kind, return_type FROM symbols")
 			.all()) {
 			this.symbols.set(s.id, s);
+			if (TEST_KINDS.has(s.kind)) continue;
 			push(this.byName, s.name, s.id);
 			if (phpFiles.has(s.file_id)) push(this.byFqn, s.qualified_name.toLowerCase(), s.id);
 			if (s.parent_id === null) {

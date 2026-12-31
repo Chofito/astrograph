@@ -7,6 +7,46 @@
   it when `search` or `context` returns nothing relevant, so agents stop spending a round trip on
   questions the graph cannot answer. After upgrading, run `astrograph install` to refresh the
   installed skill; the server instructions update on their own.
+- Experimental change review: `astrograph spec review <spec-file> --base <ref>|--base-dir <dir>`
+  compares an explicit baseline against a proposed revision over declared operations, reusing
+  `affected`, operation bindings, and revision-specific observations to produce a local,
+  token-budgeted text report grouped by rule and operation without changing the checked-out branch
+  or posting results. Keeps changed or removed baseline expectations separately visible with
+  `file:line` sources even when the proposed suite passes, distinguishes planned work, broken or
+  removed bindings, new unmapped exported entries in declared scope, contradictions, stale/missing
+  evidence, and passing cases, lists affected unchanged callers and candidate tests with
+  `[inferred]` labels, surfaces removed baseline symbols and relevant docs/decisions, and avoids
+  drift warnings for private helper renames or untouched Markdown files.
+- Experimental evidence checks: `astrograph spec check <spec-file> [--evidence <file>] [--path <dir>]`
+  compares approved spec examples against bounded observations supplied by an external test harness,
+  keyed by `(rule, operation, case, specRevision, sourceRevision)`. Reports per-case and
+  per-operation outcomes (`pass`, `mismatch` with expected vs actual, `stale`, `missing`, `skipped`,
+  `setup-failed`, `error`), never treats non-observed or stale results as passing, keeps commands
+  out of specs, and incorporates uncommitted working-tree changes (`git:<HEAD>+dirty:<digest>`) into
+  source revision identity so editing a file without committing invalidates prior observations.
+- Experimental operation bindings: `astrograph spec bindings <spec-file> [--bindings <file>] [--symbol <ref>]`
+  resolves a separate, optional YAML mapping from stable operation IDs to path-qualified symbols
+  (`path:qualifiedName`) against the current index and supports reverse lookup from an entry point
+  to all mapped operations and rules. Reports `bound`, `unbound`, `missing`, and `ambiguous`
+  explicitly with candidate locations, rejects persisted SQLite symbol IDs, never silently guesses
+  among duplicate bare names, and labels bindings as static links with no behavioral evidence.
+- New `affected <files...>` CLI command and `astrograph_affected` MCP tool: given one or more
+  changed files, returns a bounded summary and paginated list of deduplicated dependents, named
+  candidate tests, inferred paths, shared setup hooks/file setup, and dynamic/unsupported test
+  fallbacks with source locations and match reasons. Missing/deleted paths and empty static paths
+  are surfaced explicitly and never imply safe test omission.
+- JS/TS (`bun:test`): statically named `describe` suites, `test`/`it` cases and lifecycle hooks
+  (`beforeAll`, `beforeEach`, `afterAll`, `afterEach`) now appear in `outline`, `callers`,
+  `impact` and `search --kind test|suite|hook` with suite-qualified names (`suite > case`) and
+  source ranges. Shared setup hooks stay separate from direct test calls without asserting every
+  test ran them, and dynamic names or unsupported runners record explicit fallbacks. The index is
+  rebuilt on first use (`SCHEMA_VERSION` bumped to `8`).
+- Experimental spec validation: `astrograph spec validate <file>` validates a versioned YAML rule
+  spec (JSON-compatible subset) with JSON Schema (Draft 2020-12) and a separate semantic pass
+  without requiring source files, an index, or network access. Reports planned cases with no
+  implementation evidence and rejects duplicate keys/IDs, unknown operations, conflicting
+  expectations, runtime/verification fields, expression/command fields, YAML aliases, custom tags,
+  and implicit non-JSON values with file/line/column diagnostics.
 - JS/TS: barrels that import a name and export it on its own line (`import { User } from
   "./user"; export { User }`) now resolve. References through them used to stay unresolved. The
   index is rebuilt on first use.

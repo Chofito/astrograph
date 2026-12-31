@@ -26,6 +26,7 @@ directory) and re-sync changed files before answering. Options accept `--kebab-c
 | `callers <symbol>` | `--limit`, `--offset` | Code that calls, instantiates, extends, renders or (JS/TS) types with or reads the symbol, by file. |
 | `callees <symbol>` | `--limit`, `--offset`, `--include-external` | What the symbol (or a class's members) calls. |
 | `impact <symbol>` | `--depth`, `--limit`, `--offset` | Everything that transitively depends on the symbol. |
+| `affected <files...>` | `--depth`, `--limit`, `--offset` | Deduplicated dependents, candidate tests, shared setup and fallbacks for changed files. |
 | `trace <from> <to>` | `--max-depth` | The shortest call path between two symbols. |
 | `explore <terms…>` | `--max-files` | Source blocks for every matching symbol, grouped by file. |
 | `files [dir]` | `--pattern`, `--format tree\|flat\|grouped`, `--max-depth` | Indexed files with symbol counts and parse errors. |
@@ -46,6 +47,16 @@ from earlier output (`#123`).
 | `astrograph serve --mcp` | Run the MCP server over stdio. Agent hosts launch this. |
 | `astrograph install` | Register the MCP server and skill. `--target`, `--location global\|local`, `--yes`, `--print-config <target>`. |
 | `astrograph uninstall` | Remove them again. |
+
+## Spec (experimental)
+
+| Command | What it does |
+|---|---|
+| `astrograph spec validate <file>` | Validate a v1 YAML rule spec (JSON-compatible subset) and list planned cases with no implementation evidence. |
+
+`spec validate` requires no source files, `.astrograph/` index or network access, and never writes
+to disk. It exits `0` on a valid document and `1` with `file:line:col` diagnostics on stderr when
+YAML subset, JSON Schema, or semantic checks fail.
 
 ## Configuration
 
