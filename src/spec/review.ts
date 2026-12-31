@@ -22,6 +22,8 @@ export interface RevisionSnapshot {
 	spec: SpecDocument;
 	specFile?: string;
 	specSourceMap?: SourceMap;
+	/** A newly introduced spec has no approved baseline document. */
+	missingSpec?: boolean;
 	bindings?: BindingsDocument;
 	bindingsFile?: string;
 	graph?: Graph;
@@ -162,7 +164,8 @@ export interface ChangeReviewCounts {
 export interface ChangeReviewReport {
 	baselineLabel: string;
 	proposedLabel: string;
-	baselineSpecRevision: string;
+	baselineSpecRevision?: string;
+	missingBaselineSpec?: string;
 	proposedSpecRevision: string;
 	baselineSourceRevision?: string;
 	proposedSourceRevision: string;
@@ -292,7 +295,7 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 	const changedFiles = [...new Set((input.changedFiles ?? []).map(normalizePath).filter(Boolean))].sort();
 	const changedSet = new Set(changedFiles);
 
-	const baselineSpecRev = computeSpecRevision(baseline.spec);
+	const baselineSpecRev = baseline.missingSpec ? undefined : computeSpecRevision(baseline.spec);
 	const proposedSpecRev = computeSpecRevision(proposed.spec);
 
 	const baseIdx = indexSpecCases(baseline.spec, baseline.specFile, baseline.specSourceMap);
@@ -972,6 +975,7 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 		baselineLabel: baseline.label ?? baseline.specFile ?? "baseline",
 		proposedLabel: proposed.label ?? proposed.specFile ?? "proposed",
 		baselineSpecRevision: baselineSpecRev,
+		missingBaselineSpec: baseline.missingSpec ? (baseline.specFile ?? baseline.label ?? "baseline") : undefined,
 		proposedSpecRevision: proposedSpecRev,
 		baselineSourceRevision: baseline.sourceRevision,
 		proposedSourceRevision: proposed.sourceRevision,
@@ -1002,10 +1006,17 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 	const c = report.counts;
 	const verdict = report.hasDrift
 		? `DRIFT DETECTED (${c.driftWarnings} warning${c.driftWarnings === 1 ? "" : "s"})`
-		: "NO DRIFT DETECTED";
+		: report.missingBaselineSpec
+			? "NO APPROVED BASELINE"
+			: "NO DRIFT DETECTED";
 
 	const out = new Out(maxTokens).add(
 		`Change review: ${report.baselineLabel} → ${report.proposedLabel} — ${verdict}`,
+		...(report.missingBaselineSpec
+			? [
+					`  No approved baseline spec exists at ${report.missingBaselineSpec}; ${c.addedCases} new case${c.addedCases === 1 ? "" : "s"} (proposed observations only)`,
+				]
+			: []),
 		`  spec drift: ${c.changedExpectations} changed · ${c.removedBaselineCases} removed baseline · ${c.addedCases} added · ${c.plannedCases} planned`,
 		`  bindings & scope: ${c.missingOrBrokenBindings} broken · ${c.removedBindings} removed · ${c.unmappedEntries} unmapped entry(ies)`,
 		`  evidence: ${c.contradictions} contradiction(s) · ${c.staleEvidence} stale · ${c.missingEvidence} missing · ${c.passingCases} passing (proposed suite: ${report.proposedSuiteGreen ? "green" : "not green"})`,
@@ -1344,7 +1355,21 @@ export function readGitFileAtRef(projectDir: string, baseRef: string, relPath: s
 		stdout: "pipe",
 		stderr: "pipe",
 	});
-	if (res.exitCode !== 0) return undefined;
+	if (res.exitCode !== 0) {
+		// A failed read is not proof of absence: an invalid git ref, corrupted
+		// object or unreadable path must not be treated as a new baseline spec.
+		const tree = Bun.spawnSync(["git", "--literal-pathspecs", "ls-tree", "-z", baseRef, "--", norm], {
+			cwd: resolve(projectDir),
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		if (tree.exitCode !== 0 || tree.stdout.length > 0) {
+			throw new Error(
+				`could not read "${norm}" in git baseline ref "${baseRef}": ${res.stderr.toString("utf8").trim()}`,
+			);
+		}
+		return undefined;
+	}
 	return res.stdout.toString("utf8");
 }
 

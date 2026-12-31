@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { findProjectRoot, Project, type SymbolInfo } from "../core";
 import {
@@ -406,7 +406,7 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 			: undefined;
 
 	// Load baseline spec.
-	let baseSpecRes: ReturnType<typeof validateSpecFile>;
+	let baseSpecRes: ReturnType<typeof validateSpecFile> | undefined;
 	let baseSpecDisplay: string;
 	if (baseSpecOpt) {
 		baseSpecDisplay = baseSpecOpt;
@@ -414,23 +414,20 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 	} else if (baseDir) {
 		const candidate = resolve(baseDir, specRel);
 		baseSpecDisplay = `${baseDirOpt}:${specRel}`;
-		if (existsSync(candidate)) {
-			nameInside(baseDir, candidate, `baseline spec "${baseSpecDisplay}" is outside the baseline directory`);
+		// Only a genuinely absent implicit file is a new spec. Existing invalid files
+		// (including dangling links) still go through validation.
+		if (lstatSync(candidate, { throwIfNoEntry: false })) {
+			if (existsSync(candidate)) {
+				nameInside(baseDir, candidate, `baseline spec "${baseSpecDisplay}" is outside the baseline directory`);
+			}
+			baseSpecRes = validateSpecFile(candidate, baseSpecDisplay);
 		}
-		baseSpecRes = validateSpecFile(candidate, baseSpecDisplay);
 	} else {
 		const raw = readGitFileAtRef(proposedDir, baseRef as string, specRel);
 		baseSpecDisplay = `${baseRef}:${specRel}`;
-		if (raw === undefined) {
-			return {
-				exitCode: 1,
-				stdout: "",
-				stderr: `${style.error("error:")} baseline spec "${baseSpecDisplay}" not found in git ref "${baseRef}"\n`,
-			};
-		}
-		baseSpecRes = validateSpecSource(raw, baseSpecDisplay);
+		if (raw !== undefined) baseSpecRes = validateSpecSource(raw, baseSpecDisplay);
 	}
-	if (!baseSpecRes.ok) {
+	if (baseSpecRes && !baseSpecRes.ok) {
 		return { exitCode: 1, stdout: "", stderr: `${formatInvalidResult("spec", baseSpecRes.diagnostics)}\n` };
 	}
 
@@ -509,9 +506,10 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 		const report = reviewChange({
 			baseline: {
 				label: baseRef ?? baseDirOpt ?? baseSpecDisplay,
-				spec: baseSpecRes.document,
+				spec: baseSpecRes?.document ?? { version: 1, operations: [], rules: [] },
 				specFile: baseSpecDisplay,
-				specSourceMap: baseSpecRes.sourceMap,
+				specSourceMap: baseSpecRes?.sourceMap,
+				missingSpec: !baseSpecRes,
 				bindings: baseBindingsDoc,
 				bindingsFile: baseBindingsDisplay,
 				graph: baseProject?.graph,

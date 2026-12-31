@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `spec review` can review a newly introduced spec with `--base` or `--base-dir` instead of
+  failing when the matching baseline spec is absent. The report names the missing baseline,
+  counts every case as new, and does not treat passing proposed observations as approved behavior
+  ([#91](https://github.com/Chofito/astrograph/issues/91)).
+
 - `callers`, `impact` and `node` no longer leave ambiguous calls out without saying so
   ([#88](https://github.com/Chofito/astrograph/issues/88)). When a call with an unknown receiver
   may target the symbol or another with the same name, `callers` lists it apart with `path:line`

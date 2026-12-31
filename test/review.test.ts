@@ -755,3 +755,92 @@ describe("change review — paths through symbolic links", () => {
 		}
 	});
 });
+
+describe("CLI spec review of a newly introduced spec", () => {
+	for (const mode of ["--base", "--base-dir"] as const) {
+		test(`${mode} distinguishes new passing cases from an approved baseline`, async () => {
+			const baseFiles = { ...BASELINE_FILES };
+			delete baseFiles["specs/rooms.yaml"];
+			delete baseFiles["specs/rooms.bindings.yaml"];
+			const baseDir = createProjectDir("new-spec-base", baseFiles);
+			const propDir = mode === "--base" ? baseDir : createProjectDir("new-spec-prop", BASELINE_FILES);
+			if (mode === "--base") {
+				runGit(baseDir, ["init", "-q", "-b", "main"]);
+				runGit(baseDir, ["add", "."]);
+				runGit(baseDir, ["commit", "-q", "-m", "baseline"]);
+				runGit(baseDir, ["checkout", "-q", "-b", "feature"]);
+				mkdirSync(join(propDir, "specs"), { recursive: true });
+				writeFileSync(join(propDir, "specs/rooms.yaml"), BASELINE_SPEC);
+				writeFileSync(join(propDir, "specs/rooms.bindings.yaml"), BASELINE_BINDINGS);
+			}
+			const sourceRev = "test-proposed-source";
+			const evidence = join(workRoot, `new-spec-${mode}-evidence.json`);
+			writeFileSync(evidence, JSON.stringify(makePassingEvidence(BASELINE_SPEC, sourceRev)));
+			const baseline = mode === "--base" ? "main" : baseDir;
+			const result = await runSpec(
+				[
+					"review",
+					"specs/rooms.yaml",
+					mode,
+					baseline,
+					"--bindings",
+					"specs/rooms.bindings.yaml",
+					"--evidence",
+					evidence,
+					"--source-rev",
+					sourceRev,
+				],
+				{ cwd: propDir },
+			);
+			expect(result.exitCode).toBe(0);
+			const out = Bun.stripANSI(result.stdout);
+			expect(out).toContain(`No approved baseline spec exists at ${baseline}:specs/rooms.yaml`);
+			expect(out).toContain("4 new cases");
+			expect(out).not.toContain("NO DRIFT DETECTED");
+			expect(out).toContain("[passing] 15 minutes allowed (new)");
+			expect(out).toContain("proposed suite: green");
+		});
+	}
+	for (const mode of ["--base", "--base-dir"] as const) {
+		test(`${mode} refuses an invalid existing baseline spec`, async () => {
+			const baseDir = createProjectDir("invalid-spec-base", {
+				...BASELINE_FILES,
+				"specs/rooms.yaml": "version: [invalid",
+			});
+			const propDir = mode === "--base" ? baseDir : createProjectDir("invalid-spec-prop", BASELINE_FILES);
+			if (mode === "--base") {
+				runGit(baseDir, ["init", "-q", "-b", "main"]);
+				runGit(baseDir, ["add", "."]);
+				runGit(baseDir, ["commit", "-q", "-m", "baseline"]);
+				writeFileSync(join(propDir, "specs/rooms.yaml"), BASELINE_SPEC);
+			}
+			const result = await runSpec(["review", "specs/rooms.yaml", mode, mode === "--base" ? "main" : baseDir], {
+				cwd: propDir,
+			});
+			expect(result.exitCode).toBe(1);
+			expect(result.stderr).toContain("spec validation failed");
+			expect(result.stdout).not.toContain("No approved baseline spec");
+		});
+	}
+
+	test("an unknown ref, missing directory, or explicitly named missing spec remains an error", async () => {
+		const repo = createProjectDir("new-spec-invalid", BASELINE_FILES);
+		runGit(repo, ["init", "-q", "-b", "main"]);
+		runGit(repo, ["add", "."]);
+		runGit(repo, ["commit", "-q", "-m", "baseline"]);
+		const spec = "specs/rooms.yaml";
+		for (const args of [
+			["--base", "unknown-branch", "--changed", spec],
+			["--base-dir", join(repo, "missing")],
+			["--base-spec", "specs/missing.yaml"],
+		]) {
+			const result = await runSpec(["review", spec, ...args], { cwd: repo }).catch((error: Error) => ({
+				exitCode: 1,
+				stdout: "",
+				stderr: error.message,
+			}));
+			expect(result.exitCode).toBe(1);
+			expect(result.stdout).not.toContain("No approved baseline spec");
+		}
+	});
+});

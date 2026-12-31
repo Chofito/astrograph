@@ -291,6 +291,12 @@ astrograph spec review specs/rooms.yaml \
 The spec and bindings must be inside the project (`--path`) once symbolic links are followed, unless
 `--base-spec` or `--base-bindings` names the baseline file.
 
+If an existing Git ref or baseline directory has no spec at the matching path, the report names
+the missing baseline path, says there is no approved baseline, and counts every proposed case as
+new. Passing observations describe only the proposed revision, not approved behavior. An unknown
+ref, missing baseline directory, invalid existing baseline spec or missing explicit `--base-spec`
+is still an error. This does not attempt rename detection.
+
 The report is bounded by `--max-tokens` (default `3000`) and grouped by rule and operation:
 
 - Keeps baseline inputs and expectations separately visible with `file:line` sources when the
