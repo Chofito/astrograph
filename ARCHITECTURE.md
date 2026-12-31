@@ -135,6 +135,7 @@ Rules, in order:
 - **JS/TS roots**: when the fallback finds no project method, a reference whose root is a package
   import (also through a local barrel) or a runtime global is `external` instead of `unresolved`:
   `z.string().min()`, `new Date().getTime()`, `const qc = useQueryClient(); qc.invalidateQueries()`.
+  A local namespace stays local even when its default export comes from a package.
   The fallback goes first because a package call can return a project object
   (`container.resolve(UserService).save()`). `require`, `module` and `exports` are not such roots:
   they lead back to project files. A name hidden by a parameter or local is never a package or global.

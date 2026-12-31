@@ -286,7 +286,8 @@ class Linker {
 		if (target === undefined) {
 			const binding = this.imports.get(fileId)?.get(name);
 			if (!binding) return GLOBALS.has(name) && !MODULE_GLOBALS.has(name);
-			target = this.importTarget(binding, binding.imported === "*" ? "default" : binding.imported);
+			if (binding.imported === "*") return binding.resolved_file_id === null;
+			target = this.importTarget(binding, binding.imported);
 		}
 		if (target === "external") return true;
 		const symbol = isReceiver && target !== undefined ? this.symbols.get(target) : undefined;

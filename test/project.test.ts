@@ -71,7 +71,15 @@ export function parcelLabel() { return "${"x".repeat(4096)}"; }`,
 		import * as yup from "yup";
 		export { z } from "zod";
 		export { yup };`,
+	"src/mixed.ts": `
+		import { z } from "zod";
+		export default z;
+		export function localFromBarrel() { return {}; }`,
 	"src/chains.ts": `
+		import * as mixed from "./mixed";
+		const mixedCjs = require("./mixed");
+		export function mixedNamespace() { mixed.localFromBarrel().vanish(); }
+		export function mixedRequire() { mixedCjs.localFromBarrel().vanish(); }
 		import { inject, container, useContext, useMemo, useQueryClient, z } from "pkg";
 		import * as ns from "pkg";
 		import { UserService, AuthService, Config, Workflow, makeRule } from "./services";
@@ -362,6 +370,8 @@ describe("JS/TS resolution", () => {
 		"unknownRoot",
 		"castUnknown",
 		"satisfiesUnknown",
+		"mixedNamespace",
+		"mixedRequire",
 		"requireLocal",
 		"requireValue",
 		"commonJsExports",
