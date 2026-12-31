@@ -1,5 +1,8 @@
 # Contributing
 
+**External pull requests are not accepted for now.** Only collaborators can open one. You can still
+report a bug in an issue, or a vulnerability [in private](SECURITY.md#reporting-a-vulnerability).
+
 Read the [roadmap](ROADMAP.md) for direction, [architecture](ARCHITECTURE.md) for current
 behavior, [decisions](DECISIONS.md) for tradeoffs and [working rules](AGENTS.md) for the
 development workflow.
@@ -58,9 +61,8 @@ Use synthetic or public examples. Keep private source, transcripts and local pat
 
 ## Opening a pull request
 
-Read the [external review procedure](SECURITY.md#external-contributions). Forks and PRs from
-other accounts require the repository owner's approval for the reviewed revision. New commits
-require a fresh review. Maintainers use isolated GitHub-hosted CI to test external code.
+This section is for collaborators and the agents working for them. Pull requests from anyone else are
+[closed without review](SECURITY.md#external-contributions).
 
 1. Branch from current `main`. Install dependencies with `bun install`.
 2. For a behavior change, exercise the acceptance criteria in `test/` and include at least
