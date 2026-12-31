@@ -7,6 +7,94 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 
 ---
 
+**2026-12-31 — A citation is one plain string, found by the digest of the quoted span.**
+*Why:* people save citations in their own files, so this format cannot change later, while the
+splitter and the search engine can. Its parts are separated by `:`
+
+```
+agcite1:file:DECISIONS.md:L149-153:decisions.ef99:2442ec019317:t1.409.5eed8fe1d550c6d8bc757080ba85823e.054f
+version source:id         lines    heading.trail  revision     normalization.bytes.digest.check
+```
+
+- **The digest is what finds the text.** It covers a span of lines, never "block 12", so new
+  splitting rules do not break it. The size in bytes lets a reader discard almost every other span
+  without hashing it. Lines and heading are hints. So is a path, because the digest also finds the
+  text in a renamed file.
+- **128 bits of SHA-256, in hex.** 64 would avoid accidents, but whoever writes a document could
+  prepare two texts with the same 64 bits on a laptop, have one approved and swap it. With 128 that
+  takes about 2^64 attempts. Hex costs 6 characters more than base32, and `sed -n 5,6p file | shasum -a 256`
+  starts with the same digits. That works only if the file has LF line endings, NFC text, no
+  spaces at the end of the quoted lines and a newline after the last one.
+- **Normalization `t1`:** UTF-8 without byte order mark, LF line endings, no spaces or tabs at the
+  end of a line, Unicode NFC, LF after the last line. Those change in a checkout or an editor without
+  anybody editing. The price is that two spaces at the end of a line, a hard break in Markdown, do not
+  count. Everything else does, also indentation, which has meaning in code and YAML. A paragraph
+  wrapped again is therefore stale: a false alarm, never a wrong confirmation.
+- **The trail is a digest of all the headings above the span** (4 hex digits, always present), from the
+  outermost to the innermost. Each one is in NFC, with every run of spaces, tabs and line breaks as one
+  space and none around it, and ends with LF. So an empty heading counts, and two headings never give
+  the same text as one. The readable heading before it is only the innermost, and is empty for long
+  paths and other scripts, so it cannot show that `Agreed` became `Rejected`. It is a signal: one change in 65,536 goes unnoticed, and an author can
+  look for one. Another trail means "context changed", never stale.
+- **The source is a kind and an id.** For `file` the id is the project-relative path. A PDF, a wiki
+  page or an issue adds a kind, with its own form of id, position and revision, and a normalization
+  with its own name (for a PDF it includes the extractor). Neither needs a new version.
+- **The revision of a file is the git blob id of the bytes that were read** (12 digits). It exists for
+  uncommitted and staged content, does not change when a branch is squashed or another file is
+  edited, and gives the old text back with `git cat-file` once git has stored it. If the revision
+  is the same, the line numbers are exact, which settles duplicates that were already there. Where git
+  converts line endings on checkout the id is not one git knows. The digest is not affected.
+  Untracked files are not read, so they have no citation.
+- **Refusals are not states.** An unknown version, kind or normalization is refused by name before
+  the rest is read, and never reported as stale or missing. The four check digits cover everything after the
+  id: lines, heading, trail, revision, size and digest. They tell a bad copy, frequent when a model
+  repeats hex, from an edited document, and miss one in 65,536. Version and kind are refused by name.
+  The path is not covered, so replacing a folder name across a repository keeps citations valid. With
+  a mistyped path the text is normally reported as moved, or as missing if it was edited too.
+- **It needs no quotes** in YAML, Markdown or a shell: only letters, digits and `-_.:/%`. Other
+  characters in a path are percent-encoded, also a `_` that Markdown would read as emphasis. Lines start
+  with `L` because some renderers turn `:100:` into an emoji. The heading is shortened, or left out, to
+  stay within 120 characters. The rest takes about 82 plus the path, so a path over 38 characters
+  goes past 120.
+
+**A matching digest proves that the same lines exist, not that they still mean the same.** The
+paragraph may have gained an exception, or be commented out, fenced or below `Rejected`. The digest must
+not depend on that, or every edit nearby would make a citation stale. So a reader has to check the context
+too: the span still starts and ends where blocks do, and the trail is the same. If not, the answer is
+"text unchanged, context changed", never `current`. Both depend on the splitter, so a change of its rules
+can raise a false alarm. They still do not see a new sentence in the next paragraph ("this no longer
+applies"), a status in front matter, a tag around it with blank lines between, a JSX tag directly above
+its heading, a link definition (`[gap]: …`) changed elsewhere in the file, or another document that
+overrides it. A different revision only says that something in the file changed.
+
+With that a later reader can tell `current` (one match where it was, in the same context, or the same
+revision), `moved` (one match elsewhere, same context), context changed, `ambiguous` (several),
+`stale` (none, the document exists) and `missing` (none, and no document). A test does it with nothing
+but the citation and the files.
+
+Rejected: a commit as revision (it does not contain uncommitted text, and squashing loses it); a URL
+or JSON (`?`, `&`, `#` and quotes need quoting); base64 (unreadable, and no shorter); the `~` of
+`rules` handles (strikethrough in Markdown, a pattern in some zsh setups); heading anchors as
+identity (they repeat and get renamed); collapsing all white space (it hides a changed indentation);
+a digest of the whole section (stale after any edit in it).
+*Revisit if:* a source has no stable text to digest, or saved citations are often stale only because
+a paragraph was wrapped again (then a `t2` beside `t1`).
+
+**2026-12-31 — Markdown is split by a small line reader, one block per list item.**
+*Why:* blocks need boundaries and headings, not a syntax tree. On the 1,416 tracked Markdown and MDX files
+of this repository and the five reference repositories, the reader gives the same blocks as the reference
+CommonMark, GFM and MDX parser, except for 8 files which that parser rejects and for consecutive link
+definitions, kept here as one block. (In MDX the comparison leaves out paragraphs and JSX, which that
+parser nests.) A dependency would add some 90 packages for that. Each top-level list
+item is a block because changelogs and decision lists grow by items, and a citation of the whole list
+would be stale after each addition. MDX is delimited by brackets and never evaluated.
+YAML between two `---` at the top is front matter even if it holds a `# line`, as in the reference parser:
+in YAML that is a comment. Prose between them is not.
+Files follow the excludes and the size limit of the code index. Outside git nothing is read: guessing
+which files are shared from one `.gitignore` could expose a private note.
+*Revisit if:* a second format needs a real parser anyway, or search needs whole lists (a citation
+can already cover several blocks).
+
 **2026-12-31 — A rendered view is a literal copy: marked on its first line, compared as a whole.**
 *Why:* the view exists to be reviewed, so text from the spec is escaped and shown as written. Reading
 it as Markdown would let a reason add a heading, a table row or a second marker. A character that hides
