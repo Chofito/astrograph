@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The agent skill and the MCP server instructions now say when grep is the better tool (literal
+  text, string contents, CSS classes, config keys, concepts with no symbol name) and to switch to
+  it when `search` or `context` returns nothing relevant, so agents stop spending a round trip on
+  questions the graph cannot answer. After upgrading, run `astrograph install` to refresh the
+  installed skill; the server instructions update on their own.
 - Experimental change review: `astrograph spec review <spec-file> --base <ref>|--base-dir <dir>`
   compares an explicit baseline against a proposed revision over declared operations, reusing
   `affected`, operation bindings, and revision-specific observations to produce a local,
