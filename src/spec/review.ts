@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import type { AffectedResult, Graph, Resolution, SymbolInfo } from "../core";
 import { INDEX_DIR } from "../core/config";
 import { Out } from "../format";
@@ -1309,7 +1309,7 @@ export function diffDirectoryFiles(baseDir: string, proposedDir: string): string
  */
 export function listGitChangedFiles(projectDir: string, baseRef: string): string[] {
 	const root = resolve(projectDir);
-	const diff = Bun.spawnSync(["git", "diff", "--name-only", "--relative", "-z", baseRef], {
+	const diff = Bun.spawnSync(["git", "diff", "--name-only", "--relative", "-z", "--end-of-options", baseRef, "--"], {
 		cwd: root,
 		stdout: "pipe",
 		stderr: "pipe",
@@ -1317,32 +1317,21 @@ export function listGitChangedFiles(projectDir: string, baseRef: string): string
 	if (diff.exitCode !== 0) {
 		throw new Error(`git diff against "${baseRef}" failed: ${diff.stderr.toString("utf8").trim()}`);
 	}
-	const changed = new Set<string>(
-		diff.stdout
-			.toString("utf8")
-			.split("\0")
-			.map((s) => normalizePath(s))
-			.filter((p) => p && p !== INDEX_DIR && !p.startsWith(`${INDEX_DIR}/`)),
-	);
+	const names = diff.stdout.toString("utf8").split("\0");
 
 	const untracked = Bun.spawnSync(["git", "ls-files", "--others", "--exclude-standard", "-z"], {
 		cwd: root,
 		stdout: "pipe",
 		stderr: "pipe",
 	});
-	if (untracked.exitCode === 0) {
-		for (const line of untracked.stdout.toString("utf8").split("\0")) {
-			const p = normalizePath(line);
-			if (p && p !== INDEX_DIR && !p.startsWith(`${INDEX_DIR}/`)) changed.add(p);
-		}
-	}
-	return [...changed].sort();
+	if (untracked.exitCode === 0) names.push(...untracked.stdout.toString("utf8").split("\0"));
+	return [...new Set(names)].filter((p) => p && p !== INDEX_DIR && !p.startsWith(`${INDEX_DIR}/`)).sort();
 }
 
 /** Read-only git helper: reads a single file from `baseRef` via `git show` (never touches the working tree). */
 export function readGitFileAtRef(projectDir: string, baseRef: string, relPath: string): string | undefined {
-	const norm = normalizePath(relPath);
-	const res = Bun.spawnSync(["git", "show", `${baseRef}:./${norm}`], {
+	const name = relPath.split(sep).join("/");
+	const res = Bun.spawnSync(["git", "show", "--end-of-options", `${baseRef}:./${name}`], {
 		cwd: resolve(projectDir),
 		stdout: "pipe",
 		stderr: "pipe",

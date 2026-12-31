@@ -324,7 +324,7 @@ function resolveBindingEntry(entry: OperationBinding, graph?: Graph): ResolvedBi
 			target: entry.symbol.trim(),
 			status: "missing",
 			candidates: [],
-			reason: "no project index available to resolve binding",
+			reason: "no project index available to resolve binding; run `astrograph init` in the project directory",
 			evidence: "none",
 		};
 	}

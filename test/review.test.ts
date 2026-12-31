@@ -12,6 +12,7 @@ import {
 	type EvidenceDocument,
 	formatChangeReview,
 	listGitChangedFiles,
+	readGitFileAtRef,
 	reviewChange,
 	validateBindingsSource,
 	validateSpecSource,
@@ -786,6 +787,46 @@ describe("change review — project in a subdirectory of the repository", () => 
 			);
 		});
 	}
+
+	test("reads names with outer spaces, and a ref named like a file", () => {
+		const repo = createProjectDir("odd-names-repo", {
+			" spaced.yaml": "spaced\n",
+			"spaced.yaml": "other\n",
+			main: "file\n",
+		});
+		runGit(repo, ["init", "-q", "-b", "main"]);
+		runGit(repo, ["add", "-A"]);
+		runGit(repo, ["commit", "-q", "-m", "base"]);
+		writeFileSync(join(repo, " spaced.yaml"), "changed\n");
+
+		expect(readGitFileAtRef(repo, "main", " spaced.yaml")).toBe("spaced\n");
+		expect(listGitChangedFiles(repo, "main")).toEqual([" spaced.yaml"]);
+		expect(() => listGitChangedFiles(repo, "--cached")).toThrow("--cached");
+	});
+
+	test("CLI spec review never resolves bindings in an index above the project", async () => {
+		const repo = createProjectDir("root-index-repo", BASELINE_FILES);
+		const root = join(repo, "packages/app");
+		for (const [rel, content] of Object.entries(BASELINE_FILES)) {
+			mkdirSync(dirname(join(root, rel)), { recursive: true });
+			writeFileSync(join(root, rel), content);
+		}
+		runGit(repo, ["init", "-q"]);
+		runGit(repo, ["add", "-A"]);
+		runGit(repo, ["commit", "-q", "-m", "base"]);
+		// The project loses both bound symbols. The same path at the root still has them.
+		writeFileSync(join(root, "src/booking.ts"), "export const empty = true;\n");
+		const index = Project.open(repo, { create: true });
+		await index.sync();
+		index.close();
+
+		const args = ["review", "specs/rooms.yaml", "--bindings", "specs/rooms.bindings.yaml", "--base", "HEAD"];
+		const out = Bun.stripANSI((await runSpec(args, { cwd: root })).stdout);
+		expect(out).toContain("DRIFT DETECTED");
+		expect(out).not.toContain("NO DRIFT DETECTED");
+		expect(out).toContain("bindings & scope: 2 broken");
+		expect(out).toContain("run `astrograph init` in the project directory");
+	});
 
 	test("CLI spec review --base reads the baseline of the project, not of the repository root", async () => {
 		const spec = "specs/sala de reunión.yaml";
