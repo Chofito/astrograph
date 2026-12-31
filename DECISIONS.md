@@ -7,6 +7,28 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 
 ---
 
+**2026-12-31 — Local document search reads files on demand and stores no text.**
+*Why:* on 60 questions over 7,444 blocks of public Markdown, plain word search found the answer in
+the first five results for 55% of them, vectors for 70%, and word search for 82% once the caller had
+rephrased the question into English keywords. The caller here is an agent that can do that, so the
+tool accepts several short queries and asks for keywords and likely identifiers. Vectors would add
+151 MB to the binary. FTS5 finds no more and, even contentless, 97.5% of word positions could be
+recovered from it. Vectors are to be treated as text too. So:
+- Only tracked Markdown and MDX inside the project is eligible. Ignored files, symbolic links and
+  paths outside the project are never read. Other paths need explicit configuration.
+- A citation is saved in users' files, so its format has to outlive the search engine. It has a
+  version, a source identity that need not be a path, the source revision and a digest of the quoted
+  span with its normalization. It never has a block number, index id, score or engine name.
+- A format (how a file becomes blocks) and a source (where files come from, at which revision) are
+  separate things. Only Markdown and MDX from the working tree are built now.
+
+The questions and the rephrased queries had one author, which favors the 82%. Measurements:
+[discussion #43](https://github.com/Chofito/astrograph/discussions/43#discussioncomment-20945887).
+*Revisit if:* a warm query takes more than 1 s at p95 on a real project (then FTS5, accepting what it
+stores); real agents' queries find under 70%, or vectors add at least 10 points on 200 or more
+questions by someone else (then vectors); or for remote sources and a shared Server, where the text
+is stored anyway and hybrid search is the starting assumption to measure.
+
 **2026-12-31 — Ambiguous calls are reported beside the graph, never inside it.**
 *Why:* `callers` answered "1 reference" while several more calls had no target only because two
 declarations shared the name, and an agent took the answer as complete. Adding them to the

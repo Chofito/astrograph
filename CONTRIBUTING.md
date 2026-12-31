@@ -15,14 +15,13 @@ in `DECISIONS.md`.
 ```bash
 gh issue list --milestone "First verified rule"
 gh issue list --label agent-ready
-gh issue view 31 --json title,body,comments,blockedBy,labels,milestone
-gh pr list --search "31 in:body"
+gh issue view <number> --json title,body,comments,blockedBy,labels,milestone
+gh pr list --search "<number> in:body"
 ```
 
 Use **Now** or an issue selected by the owner. Check the issue's dependencies and existing
 PRs before you start. An `agent-ready` label means the scope and tests are clear and there is
-no outstanding blocker. Priority comes from the roadmap. Start the first pilot with [#31](https://github.com/Chofito/astrograph/issues/31).
-After it merges, the renderer and external binding can proceed independently.
+no outstanding blocker. Priority comes from the roadmap.
 
 For any issue, check the latest comments, linked decisions, open prerequisites and competing
 PRs. If a requirement is unclear, record the specific unresolved choice before implementing.
