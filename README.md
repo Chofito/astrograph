@@ -55,6 +55,11 @@ astrograph files src/checkout
 astrograph status                                 # counts, resolution quality, parse errors
 ```
 
+Run `astrograph init` separately in each checkout or linked worktree. Queries from subdirectories
+use the nearest local index within the checkout. They stop at a Git root and never inherit an
+index from your home directory or filesystem root. Use `--path` or MCP `projectPath` to select
+a specific project.
+
 Query commands re-sync changed files first. A symbol can be given as a name (`addItem`), a
 qualified name (`CartService.addItem`, `App\Cart::add`), `path:name` (`src/cart.ts:addItem`), or an
 id from previous output (`#123`). Run `astrograph <command> --help` for each command's options.

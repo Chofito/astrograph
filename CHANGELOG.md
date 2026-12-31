@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- CLI and MCP project discovery now stops at Git checkout and worktree boundaries. Queries
+  no longer inherit a home or filesystem-root index. Initialize each checkout separately
+  ([#73](https://github.com/Chofito/astrograph/issues/73)).
+- `init`, `sync` and queries refuse an index directory that is, or contains, a symbolic link
+  (`config.json` may still be one), so nothing is written outside `.astrograph/`.
 - The agent skill and the MCP server instructions now say when grep is the better tool (literal
   text, string contents, CSS classes, config keys, concepts with no symbol name) and to switch to
   it when `search` or `context` returns nothing relevant, so agents stop spending a round trip on
