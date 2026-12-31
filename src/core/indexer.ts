@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { join } from "node:path";
 import type { Config } from "./config";
-import { setMeta } from "./db";
+import { getMeta, setMeta } from "./db";
 import { extract } from "./extract";
 import type { Extraction } from "./extract/types";
 import { linkReferences } from "./link";
@@ -24,16 +24,18 @@ export interface SyncOptions {
 const BATCH_SIZE = 100;
 
 interface StoredFile {
-	id: number;
 	size: number;
 	mtime: number;
-	hash: string;
 }
 
 /**
  * Brings the index in line with the working tree. Only files whose size or
  * mtime moved are read; only files whose content hash moved are re-parsed.
  * Each batch is read, parsed, written and dropped before the next one.
+ *
+ * Other processes may sync at the same time or stop halfway. Rows are looked up
+ * again under the write lock, and `linked` is only set while every reference is
+ * linked, so whoever comes next finishes the work.
  */
 export async function syncIndex(
 	db: Database,
@@ -42,17 +44,16 @@ export async function syncIndex(
 	options: SyncOptions = {},
 ): Promise<SyncResult> {
 	const started = performance.now();
-	const scanned = scanFiles(root, config);
+	// Before the scan: a file that another process adds in between must not look removed.
 	const stored = new Map<string, StoredFile>();
-	for (const row of db
-		.query<StoredFile & { path: string }, []>("SELECT id, path, size, mtime, hash FROM files")
-		.all()) {
+	for (const row of db.query<StoredFile & { path: string }, []>("SELECT path, size, mtime FROM files").all()) {
 		stored.set(row.path, row);
 	}
+	const scanned = scanFiles(root, config);
 
 	const result: SyncResult = { added: 0, modified: 0, removed: 0, unchanged: 0, failed: 0, durationMs: 0 };
 	const seen = new Set(scanned.map((f) => f.path));
-	const removedIds = [...stored].filter(([path]) => !seen.has(path)).map(([, row]) => row.id);
+	const removed = [...stored.keys()].filter((path) => !seen.has(path));
 	const pending = scanned.filter((file) => {
 		const prev = stored.get(file.path);
 		const touched = !prev || prev.size !== file.size || prev.mtime !== file.mtime;
@@ -62,11 +63,11 @@ export async function syncIndex(
 
 	await initParsers(new Set(pending.map((f) => f.lang)));
 	const writer = new Writer(db);
-	if (removedIds.length > 0) {
+	if (removed.length > 0) {
 		db.transaction(() => {
-			for (const id of removedIds) writer.deleteFile(id);
-		})();
-		result.removed = removedIds.length;
+			for (const path of removed) writer.deleteFile(path);
+		}).immediate();
+		result.removed = removed.length;
 	}
 
 	for (let i = 0; i < pending.length; i += BATCH_SIZE) {
@@ -76,10 +77,10 @@ export async function syncIndex(
 			batch.forEach((file, j) => {
 				const source = sources[j];
 				if (source === undefined) return;
-				const prev = stored.get(file.path);
+				const prev = writer.storedHash(file.path);
 				const hash = Bun.hash(source).toString(16);
-				if (prev && prev.hash === hash) {
-					writer.touchFile(prev.id, file);
+				if (prev === hash) {
+					writer.touchFile(file);
 					result.unchanged++;
 					return;
 				}
@@ -91,19 +92,29 @@ export async function syncIndex(
 					error = err instanceof Error ? err.message : String(err);
 					result.failed++;
 				}
-				if (prev) writer.deleteFile(prev.id);
+				if (prev) writer.deleteFile(file.path);
 				writer.insertFile(file, hash, countLines(source), error, extraction);
 				if (prev) result.modified++;
 				else result.added++;
 			});
-		})();
+		}).immediate();
 		options.onProgress?.(Math.min(i + BATCH_SIZE, pending.length), pending.length);
 	}
 
-	if (result.added + result.modified + result.removed > 0) linkReferences(db, root);
+	if (!isLinked(db)) {
+		db.transaction(() => {
+			if (isLinked(db)) return;
+			linkReferences(db, root);
+			setMeta(db, "linked", "1");
+		}).immediate();
+	}
 	setMeta(db, "last_sync", new Date().toISOString());
 	result.durationMs = Math.round(performance.now() - started);
 	return result;
+}
+
+function isLinked(db: Database): boolean {
+	return getMeta(db, "linked") !== undefined;
 }
 
 async function readSource(root: string, file: ScannedFile): Promise<string | undefined> {
@@ -121,6 +132,8 @@ function countLines(source: string): number {
 }
 
 class Writer {
+	private readonly hash;
+	private readonly unlink;
 	private readonly del;
 	private readonly touch;
 	private readonly file;
@@ -130,8 +143,10 @@ class Writer {
 	private readonly testFallback;
 
 	constructor(db: Database) {
-		this.del = db.prepare("DELETE FROM files WHERE id = ?");
-		this.touch = db.prepare("UPDATE files SET size = ?, mtime = ? WHERE id = ?");
+		this.hash = db.prepare<{ hash: string }, [string]>("SELECT hash FROM files WHERE path = ?");
+		this.unlink = db.prepare("DELETE FROM meta WHERE key = 'linked'");
+		this.del = db.prepare("DELETE FROM files WHERE path = ?");
+		this.touch = db.prepare("UPDATE files SET size = ?, mtime = ? WHERE path = ?");
 		this.file = db.prepare(
 			"INSERT INTO files (path, lang, size, mtime, hash, lines, error) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
 		);
@@ -148,15 +163,21 @@ class Writer {
 		);
 	}
 
-	deleteFile(id: number) {
-		this.del.run(id);
+	storedHash(path: string): string | undefined {
+		return this.hash.get(path)?.hash;
 	}
 
-	touchFile(id: number, file: ScannedFile) {
-		this.touch.run(file.size, file.mtime, id);
+	deleteFile(path: string) {
+		this.unlink.run();
+		this.del.run(path);
+	}
+
+	touchFile(file: ScannedFile) {
+		this.touch.run(file.size, file.mtime, file.path);
 	}
 
 	insertFile(file: ScannedFile, hash: string, lines: number, error: string | null, extraction: Extraction | undefined) {
+		this.unlink.run();
 		const { id: fileId } = this.file.get(file.path, file.lang, file.size, file.mtime, hash, lines, error) as {
 			id: number;
 		};
