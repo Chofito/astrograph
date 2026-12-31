@@ -1,0 +1,249 @@
+# Behavior of Astrograph approved in closed issues. Expectations come from their acceptance
+# criteria, never from current output. test/shipped-behavior.test.ts records the observations.
+version: 1
+
+operations:
+  - id: navigation.context
+    title: Show the symbols related to a task within a token budget
+  - id: navigation.trace
+    title: Show the static reference path between two symbols
+  - id: evidence.check
+    title: Compare observations with the approved examples
+  - id: rules.query
+    title: Page through the rules for a task
+  - id: project.find
+    title: Choose the project a query runs on
+  - id: project.open
+    title: Open or create the index of a project
+
+rules:
+  - id: context.accounting
+    title: Every context result is shown, listed or counted
+    rationale: |
+      Approved in #40: "Every selected result is shown or accounted for. An omitted symbol has an
+      actionable way to retrieve it, including when the final block is too large", keeping the
+      budget and never repeating a full source block. The project has three invoice symbols: a
+      class, its method, and a last function whose source is one line of 4,000 characters.
+      `reachable` holds the symbols named in the answer or found by following its notice.
+    operations:
+      - navigation.context
+    examples:
+      - name: everything fits and the longest line is printed once
+        input:
+          maxTokens: 4000
+        expected:
+          announced: 3
+          accountedFor: 3
+          reachable: [InvoiceLedger, InvoiceLedger.postInvoice, printInvoice]
+          withinBudget: true
+          copiesOfLongestLine: 1
+      - name: the final block alone exceeds the budget
+        input:
+          maxTokens: 650
+        expected:
+          announced: 3
+          accountedFor: 3
+          reachable: [InvoiceLedger, InvoiceLedger.postInvoice, printInvoice]
+          withinBudget: true
+          copiesOfLongestLine: 0
+      - name: the budget is too small for the three signatures
+        input:
+          maxTokens: 90
+        expected:
+          announced: 3
+          accountedFor: 3
+          reachable: [InvoiceLedger, InvoiceLedger.postInvoice, printInvoice]
+          withinBudget: true
+          copiesOfLongestLine: 0
+
+  - id: trace.call-sites
+    title: Each hop of a trace cites its own reference location
+    rationale: |
+      Approved in #39: "A one-hop trace includes its call site. A multi-hop trace cites the correct
+      source line for every transition and no outgoing line on the destination", and a hop through a
+      class member "identifies the actual reference location without suggesting a direct runtime
+      call". `cites` is the text found at the cited path and line. Every destination here makes a
+      call of its own, so a wrong outgoing line would be visible.
+    operations:
+      - navigation.trace
+    examples:
+      - name: one hop cites its call and nothing on the destination
+        input:
+          from: placeOrder
+          to: pay
+        expected:
+          static: true
+          steps:
+            - symbol: placeOrder
+              cites: "src/checkout.ts: return pay(total + 1);"
+            - symbol: pay
+              cites: null
+      - name: two hops cite a line of each caller, not of the next file
+        input:
+          from: placeOrder
+          to: send
+        expected:
+          static: true
+          steps:
+            - symbol: placeOrder
+              cites: "src/checkout.ts: return pay(total + 1);"
+            - symbol: pay
+              cites: "src/payment.ts: return send(rounded);"
+            - symbol: send
+              cites: null
+      - name: a hop from a class names the member that holds the reference
+        input:
+          from: Checkout
+          to: pay
+        expected:
+          static: true
+          steps:
+            - symbol: Checkout
+              via: Checkout.submit
+              cites: "src/checkout.ts: return pay(this.total);"
+            - symbol: pay
+              cites: null
+      - name: the opposite direction has no path
+        input:
+          from: pay
+          to: placeOrder
+        expected:
+          steps: []
+
+  - id: evidence.staleness
+    title: An observation of another revision never passes
+    rationale: |
+      Approved in #34: "Reusing an old result after changing the source or approved case must yield
+      stale evidence" and "Edit the fixture without committing and prove that the prior observation
+      cannot pass". The edit to the source is one comment, the smallest change that is still another
+      revision. `accepted` means that `spec check` exited with 0.
+    operations:
+      - evidence.check
+    examples:
+      - name: nothing changed since the observation
+        input:
+          edit: none
+        expected:
+          outcome: pass
+          accepted: true
+      - name: a comment was added to the source and not committed
+        input:
+          edit: source-uncommitted
+        expected:
+          outcome: stale
+          accepted: false
+      - name: a source file was added and not committed
+        input:
+          edit: source-added
+        expected:
+          outcome: stale
+          accepted: false
+      - name: a comment was added to the source and committed
+        input:
+          edit: source-committed
+        expected:
+          outcome: stale
+          accepted: false
+      - name: the approved expectation changed
+        input:
+          edit: spec
+        expected:
+          outcome: stale
+          accepted: false
+
+  - id: rules.resume
+    title: A handle resumes in a fresh process and only at its own revision
+    rationale: |
+      Approved in #37: "A fresh session can resume from the returned handle alone. Reject handles
+      from an incompatible revision", and "Identify omitted items with counts and a continuation
+      path". Six rules govern one symbol and the budget cannot hold them. Each page is read by a new
+      process that receives only the handle printed by the previous one.
+    operations:
+      - rules.query
+    examples:
+      - name: the same revision continues to the end without gaps or repeats
+        input:
+          rules: 6
+          maxTokens: 300
+          edit: none
+        expected:
+          firstAnswerAccountsFor: 6
+          refused: false
+          neverShown: []
+          shownTwice: []
+      - name: a comment was added to the source
+        input:
+          rules: 6
+          maxTokens: 300
+          edit: source-uncommitted
+        expected:
+          firstAnswerAccountsFor: 6
+          refused: true
+          shownAfterRefusal: []
+      - name: an approved expectation changed
+        input:
+          rules: 6
+          maxTokens: 300
+          edit: spec
+        expected:
+          firstAnswerAccountsFor: 6
+          refused: true
+          shownAfterRefusal: []
+
+  - id: project.checkout-boundary
+    title: Lookup stops at the checkout
+    rationale: |
+      Approved in #73: "An initialized repository works from its subdirectories. An uninitialized
+      nested repository or worktree asks to initialize. Explicit project paths continue working."
+      `outer` is an initialized repository. `outer/nested` is another repository and
+      `outer/worktree` a linked worktree, both without an index.
+    operations:
+      - project.find
+    examples:
+      - name: a subdirectory uses the index of its repository
+        input:
+          cwd: outer/src/deep
+        expected:
+          answeredFrom: outer
+          asksToInitialize: false
+      - name: a nested repository does not inherit the outer index
+        input:
+          cwd: outer/nested
+        expected:
+          answeredFrom: null
+          asksToInitialize: true
+      - name: a linked worktree does not inherit the outer index
+        input:
+          cwd: outer/worktree
+        expected:
+          answeredFrom: null
+          asksToInitialize: true
+      - name: an explicit path selects the outer project from the nested repository
+        input:
+          cwd: outer/nested
+          path: outer
+        expected:
+          answeredFrom: outer
+          asksToInitialize: false
+
+  - id: project.linked-index
+    title: A symlinked index is refused and its target left untouched
+    rationale: |
+      Released in 0.2.3 (CHANGELOG.md): "`init`, `sync` and queries refuse an index directory that is,
+      or contains, a symbolic link", "so nothing is written outside `.astrograph/`". The command is
+      `init`, which would otherwise write. `targetChanged` compares names and bytes.
+    operations:
+      - project.open
+    examples:
+      - name: the index directory is a link
+        input:
+          link: .astrograph
+        expected:
+          refused: true
+          targetChanged: false
+      - name: only the database inside the index directory is a link
+        input:
+          link: .astrograph/graph.db
+        expected:
+          refused: true
+          targetChanged: false

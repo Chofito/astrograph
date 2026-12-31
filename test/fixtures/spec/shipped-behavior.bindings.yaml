@@ -1,0 +1,15 @@
+version: 1
+
+bindings:
+  - operation: navigation.context
+    symbol: src/format.ts:formatContext
+  - operation: navigation.trace
+    symbol: src/core/graph.ts:Graph.trace
+  - operation: evidence.check
+    symbol: src/spec/evidence.ts:evaluateEvidence
+  - operation: rules.query
+    symbol: src/spec/rules.ts:queryRules
+  - operation: project.find
+    symbol: src/core/project.ts:findProjectRoot
+  - operation: project.open
+    symbol: src/core/project.ts:Project.open

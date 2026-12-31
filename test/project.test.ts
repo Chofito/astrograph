@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { INDEX_DIR, Project } from "../src/core";
-import { SCHEMA_VERSION } from "../src/core/db";
+import { openDatabase, SCHEMA_VERSION } from "../src/core/db";
 import { estimateTokens, formatFooter } from "../src/format";
 import { type Args, getTool } from "../src/tools";
 
@@ -853,6 +853,110 @@ describe("incremental sync", () => {
 		result = await project.sync();
 		expect(result.removed).toBe(1);
 		expect(project.graph.lookup("shout").symbol).toBeUndefined();
+	});
+});
+
+describe("interrupted and simultaneous syncs", () => {
+	const FIRST = {
+		"a.ts": "export function a() {}\n",
+		"b.ts": 'import { a } from "./a";\nexport function b() { a(); }\n',
+		"old.ts": 'import { a } from "./a";\nexport function old() { a(); }\n',
+	};
+	async function inProject(files: Record<string, string>, body: (root: string) => Promise<void>) {
+		const root = mkdtempSync(join(tmpdir(), "astrograph-sync-"));
+		try {
+			for (const [path, content] of Object.entries(files)) writeFileSync(join(root, path), content);
+			await body(root);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	}
+	const callersOfA = (p: Project) => {
+		const target = p.graph.lookup("a").symbol;
+		if (!target) throw new Error("a is not indexed");
+		return p.graph
+			.callers(target)
+			.map((e) => `${e.symbol?.name}:${e.resolution}`)
+			.sort();
+	};
+
+	test("a sync that stopped before linking is finished by the next one", async () => {
+		await inProject(FIRST, async (root) => {
+			const stopped = Project.open(root, { create: true });
+			const stop = () => {
+				throw new Error("stopped");
+			};
+			await expect(stopped.sync({ onProgress: stop })).rejects.toThrow("stopped");
+			stopped.close();
+
+			const next = Project.open(root);
+			expect((await next.sync()).unchanged).toBe(3);
+			expect(callersOfA(next)).toEqual(["b:exact", "old:exact"]);
+
+			// Linked now: a sync without changes leaves the references alone.
+			next.db.exec("UPDATE refs SET resolution = 'untouched', target_id = NULL");
+			await next.sync();
+			expect(next.db.query("SELECT DISTINCT resolution FROM refs").all()).toEqual([{ resolution: "untouched" }]);
+			next.close();
+		});
+	});
+
+	test("simultaneous syncs index every file once", async () => {
+		await inProject(FIRST, async (root) => {
+			const projects = Array.from({ length: 3 }, () => Project.open(root, { create: true }));
+			await Promise.all(projects.map((p) => p.sync()));
+			for (const p of projects) expect(callersOfA(p)).toEqual(["b:exact", "old:exact"]);
+
+			rmSync(join(root, "old.ts"));
+			writeFileSync(join(root, "b.ts"), 'import { a } from "./a";\nexport function renamed() { a(); }\n');
+			writeFileSync(join(root, "c.ts"), 'import { a } from "./a";\nexport function c() { a(); }\n');
+			await Promise.all(projects.map((p) => p.sync()));
+			for (const p of projects) {
+				expect(p.db.query("SELECT path FROM files ORDER BY path").values().flat()).toEqual(["a.ts", "b.ts", "c.ts"]);
+				expect(callersOfA(p)).toEqual(["c:exact", "renamed:exact"]);
+				p.close();
+			}
+		});
+	});
+});
+
+describe("opening an index that another process is using", () => {
+	/** Runs `begin` on the index in another process, opens it here, and runs `end` there 300 ms later. */
+	async function openDuring(begin: string, end: string, existing: boolean) {
+		const dir = mkdtempSync(join(tmpdir(), "astrograph-locked-"));
+		try {
+			const path = join(dir, "graph.db");
+			if (existing) openDatabase(path).close();
+			const other = `
+				const db = new (require("bun:sqlite").Database)(process.argv[1], { create: true });
+				db.exec("PRAGMA journal_mode = WAL");
+				db.exec(process.argv[2]);
+				console.log("ready");
+				setTimeout(() => { db.exec(process.argv[3]); db.close(); }, 300);`;
+			const child = Bun.spawn(["bun", "-e", other, path, begin, end], { stdout: "pipe", stderr: "inherit" });
+			await child.stdout.getReader().read();
+			const db = openDatabase(path);
+			try {
+				expect(await child.exited).toBe(0);
+				return db.query<{ key: string; value: string }, []>("SELECT key, value FROM meta ORDER BY key").all();
+			} finally {
+				db.close();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+	const version = { key: "schema_version", value: SCHEMA_VERSION };
+
+	test("waits for its lock", async () => {
+		const begin = "PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE";
+		expect(await openDuring(begin, "COMMIT", true)).toEqual([version]);
+	});
+
+	test("keeps an index that is still being created", async () => {
+		const create = `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+			INSERT INTO meta VALUES ('by', 'other'), ('schema_version', '${SCHEMA_VERSION}'); COMMIT`;
+		expect(await openDuring("BEGIN IMMEDIATE", create, false)).toEqual([{ key: "by", value: "other" }, version]);
 	});
 });
 
