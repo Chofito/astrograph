@@ -46,15 +46,9 @@ operation. [Design decisions](DECISIONS.md) explain how these records stay indep
 
 [First verified rule](https://github.com/Chofito/astrograph/milestone/1) is the first
 end-to-end test of the idea, on Astrograph itself. A rule can be validated, bound to a symbol,
-checked against observations and compared with its approved baseline. Finish it with:
-
-1. **A view people can review.** Render a rule and its examples as deterministic Markdown
-   ([#32](https://github.com/Chofito/astrograph/issues/32)).
-2. **No invented passes.** Values must reach the comparison exactly as written
-   ([#77](https://github.com/Chofito/astrograph/issues/77)).
-3. **Astrograph checked by its own rules.** Approve examples for behavior that already ships and
-   let the test runner supply the observations
-   ([#80](https://github.com/Chofito/astrograph/issues/80)).
+checked against observations and compared with its approved baseline. Astrograph already checks
+its own shipped behavior this way. What is missing is **a view people can review**: render a rule
+and its examples as deterministic Markdown ([#32](https://github.com/Chofito/astrograph/issues/32)).
 
 **Exit test.** A reviewer can read the rule without running anything, reproduce a passing case,
 see a deliberately wrong result fail and distinguish missing or stale evidence from a failure.
@@ -64,9 +58,10 @@ No Astrograph dependency, comment or decorator is required in the indexed applic
 
 ### [Cited documents](https://github.com/Chofito/astrograph/milestone/5)
 
-Start with [source and storage policy](https://github.com/Chofito/astrograph/discussions/43).
+The [source and storage policy](DECISIONS.md) is decided: read tracked Markdown and MDX on demand and
+store no text. Start with citable blocks ([#47](https://github.com/Chofito/astrograph/issues/47)).
 Find the paragraph explaining why Astrograph runs without a daemon in one local query under
-1,000 estimated tokens. Index eligible Markdown and MDX by block, show an excerpt with file,
+1,000 estimated tokens. Split eligible Markdown and MDX into blocks, show an excerpt with file,
 lines and digest, and let a new session reopen it. Moving unchanged text should relocate the
 citation. Editing or deleting it should invalidate the old reference. Keep authored decisions
 separate from generated views and allow a rule to cite its rationale.
@@ -86,9 +81,8 @@ result to continue, revise or stop the experiment. Keep private examples private
 ## Ongoing
 
 [Graph and context quality](https://github.com/Chofito/astrograph/milestone/3) covers navigation
-and fixes that help reviewers trust the output. Priorities include labeling name-only matches in
-`impact` ([#78](https://github.com/Chofito/astrograph/issues/78)) and visible omissions in `explore`
-([#79](https://github.com/Chofito/astrograph/issues/79)).
+and fixes that help reviewers trust the output. The priority is that no query answers "none" when it
+left ambiguous calls out ([#99](https://github.com/Chofito/astrograph/issues/99)).
 
 - Compare answer correctness, calls and cumulative context cost with and without Astrograph
   ([#3](https://github.com/Chofito/astrograph/issues/3)). Check meaning as well as keyword matches.
