@@ -44,8 +44,9 @@ Other queries count these calls without following them:
 - `impact` on a class also counts those that may target one of its members, apart from calls the
   class makes itself. `callers` and `node` on a class cover only its own name: ask about each method.
 - `affected` counts those that may target a symbol of the changed files, each once, and how many are
-  in files with indexed tests (PHP tests are not indexed). Calls made by the changed symbols are left
-  out, and so are calls that may target their dependents.
+  in files with indexed tests, when any are (PHP tests are not indexed). Calls made by the changed
+  symbols or at the top level of the changed files are left out, and so are calls that may target
+  their dependents.
 - `callees` and `trace` report the ambiguous calls made by the starting symbol, only when they would
   otherwise find nothing. `trace` does not report those further along.
 
