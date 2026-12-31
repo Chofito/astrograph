@@ -19,6 +19,7 @@ callees and source, which usually replaces several searches and file reads.
 | Who calls / instantiates / extends / uses X? | `astrograph_callers` | `astrograph callers <symbol>` |
 | What does X call? | `astrograph_callees` | `astrograph callees <symbol>` |
 | What breaks if I change X? | `astrograph_impact` | `astrograph impact <symbol>` |
+| What depends on or tests changed files? | `astrograph_affected` | `astrograph affected <files...>` |
 | How does A reach B? | `astrograph_trace` | `astrograph trace <a> <b>` |
 | Show one symbol (and its code) | `astrograph_node` | `astrograph node <symbol> --include-code` |
 | Source for several names at once | `astrograph_explore` | `astrograph explore <names…>` |
@@ -50,6 +51,7 @@ earlier output; use `#id` when a result lists several symbols with the same name
   `[external]` targets live in a library or the runtime.
 - "Nothing references X" means nothing in **indexed** code does. Dynamic calls (`obj[name]()`,
   `$this->$method()`, string-based DI, framework magic) are invisible to the graph.
+- No `.astrograph/` directory: offer to run `astrograph init` in the project root.
 
 ## When grep is the right tool
 
@@ -62,5 +64,3 @@ Astrograph knows declarations and references, not text. Use grep (or your text s
 
 If `search` or `context` returns nothing relevant, switch to grep instead of rephrasing the query.
 Once grep finds the code, come back to Astrograph for its structure (`callers`, `impact`).
-
-No `.astrograph/` directory: offer to run `astrograph init` in the project root.

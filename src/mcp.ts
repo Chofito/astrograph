@@ -6,13 +6,13 @@ import { NotIndexedError, Project } from "./core";
 import { formatFooter } from "./format";
 import { type Args, TOOLS, type Tool } from "./tools";
 
-const INSTRUCTIONS = [
+export const INSTRUCTIONS = [
 	"Astrograph is a local code graph of this workspace (TypeScript, JavaScript, PHP). Use it for structure, call-flow, dependency and impact questions before grepping.",
-	'Prefer astrograph_context for "how does X work". Before reading a file, call astrograph_outline on it (signatures and line ranges only), then read just the lines you need or use astrograph_node with includeCode. Use astrograph_search to find symbols, astrograph_callers / astrograph_callees for call flow, astrograph_trace for "how does X reach Y" and astrograph_impact before editing.',
+	'Prefer astrograph_context for "how does X work". Before reading a file, call astrograph_outline on it (signatures and line ranges only), then read just the lines you need or use astrograph_node with includeCode. Use astrograph_search to find symbols, astrograph_callers / astrograph_callees for call flow, astrograph_trace for "how does X reach Y", astrograph_impact before editing and astrograph_affected for changed files.',
 	"Every tool fits its answer to maxTokens (sensible defaults) and states what it cut and how to get it (offset=, a narrower target, or a larger maxTokens). The footer shows each answer's approximate token cost.",
 	"Code blocks are read from disk at call time and carry source line numbers: treat them as already read, and use the numbers to edit or to read neighbouring lines. The index re-syncs changed files before every call.",
 	"References tagged [inferred] were matched by a unique method name without knowing the receiver type; double-check them when it matters.",
-	"Use grep instead for literal text (messages, strings, comments, CSS classes, config keys) and for domain concepts that appear only in strings or comments; if astrograph_search or astrograph_context returns nothing relevant, switch to grep rather than rephrasing.",
+	"Use grep instead for literal text (messages, strings, comments, CSS classes, config keys); if astrograph_search or astrograph_context returns nothing relevant, switch to grep rather than rephrasing.",
 	"If a tool reports that no .astrograph index exists, offer to run `astrograph init` in the project root.",
 ].join("\n\n");
 
