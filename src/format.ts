@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
 	AffectedResult,
 	AmbiguousCallees,
@@ -14,6 +15,10 @@ import type {
 	SymbolInfo,
 	TraceStep,
 } from "./core";
+import { cite, formatCitation, spanDigest } from "./docs/citation";
+import { DocumentsError } from "./docs/document";
+import { excerpt } from "./docs/excerpt";
+import type { DocumentHit, DocumentSearch } from "./docs/search";
 
 /**
  * Plain-text renderers shared by the CLI and the MCP server.
@@ -72,6 +77,8 @@ export class Out {
 export interface Page {
 	offset: number;
 	limit: number;
+	/** The argument that continues after the first `shown` items. Default `offset=`. */
+	next?: (shown: number) => string;
 }
 
 /**
@@ -103,11 +110,9 @@ function renderList<T>(
 		out.add(`… ${items.length - shown} more (none shown); ${hint ?? "budget reached; raise maxTokens"}`);
 	} else if (shown < items.length) {
 		const range = `showing ${page.offset + 1}–${shown} of ${items.length}`;
+		const next = page.next?.(shown) ?? `offset=${shown}`;
 		const how =
-			hint ??
-			(shown < end
-				? `budget reached; raise maxTokens or continue with offset=${shown}`
-				: `continue with offset=${shown}`);
+			hint ?? (shown < end ? `budget reached; raise maxTokens or continue with ${next}` : `continue with ${next}`);
 		out.add(`… ${items.length - shown} more (${range}); ${how}`);
 	}
 	return shown;
@@ -785,10 +790,97 @@ export function formatStatus(status: Status): string {
 	return lines.join("\n");
 }
 
-/** Banner appended to every MCP answer: its own cost and the index freshness. */
-export function formatFooter(text: string, status: Pick<Status, "files" | "failed" | "lastSync">): string {
+/** What the header and the notes may take, with some room for a result. */
+const MIN_DOCUMENTS_BUDGET = 200;
+/** Below this, the place and the citation of a result leave no room for its text. */
+const MIN_HIT_TOKENS = 100;
+const MAX_HEADINGS = 120;
+
+export function formatDocuments(
+	search: DocumentSearch,
+	page: { limit: number; after?: string },
+	maxTokens: number,
+): string {
+	if (maxTokens < MIN_DOCUMENTS_BUDGET) {
+		throw new DocumentsError(`docs needs a maxTokens of at least ${MIN_DOCUMENTS_BUDGET}`);
+	}
+	const { hits, within, tracked, candidates } = search;
+	const token = page.after === undefined ? undefined : /^([1-9]\d{0,8})-[0-9a-f]{8}$/.exec(page.after);
+	if (token === null) throw new DocumentsError(`"${page.after}" does not continue a list; copy \`after\` from its end`);
+	const place = within ? ` in \`${within}\`` : "";
+	if (candidates === 0) {
+		const elsewhere = tracked > 0 ? `; there are ${tracked} elsewhere in the project` : "";
+		return `No tracked Markdown or MDX file${place}${elsewhere}.`;
+	}
+	if (!search.searchable) return "Nothing to search for: the queries only have words that are in every text.";
+
+	const refused = [...search.refused].sort(([a], [b]) => (a < b ? -1 : 1));
+	const unread = refused.reduce((sum, [, count]) => sum + count, 0);
+	const note =
+		unread > 0 ? `Not read: ${unread} (${refused.map(([reason, count]) => `${reason}: ${count}`).join(", ")}).` : "";
+	const out = new Out(maxTokens);
+	if (note) out.reserve += estimateTokens(note) + 1;
+	const documents = (count: number) => `${count} document${count === 1 ? "" : "s"}`;
+	if (unread === candidates) {
+		out.add(`None of the ${candidates} tracked Markdown and MDX files${place} could be read.`);
+	} else if (hits.length === 0) {
+		out.add(`No block in ${documents(candidates - unread)}${place} has any of these words.`);
+	} else {
+		const offset = Number(token?.[1] ?? 0);
+		const unchanged = offset <= hits.length && page.after === (offset ? continuation(hits, offset) : undefined);
+		if (!unchanged) out.add("The results before this page changed since the last call, so the list starts again:");
+		const start = unchanged ? offset : 0;
+		const sources = new Set(hits.map(({ document }) => document.id)).size;
+		out.add(`${hits.length} block${hits.length === 1 ? "" : "s"} in ${documents(sources)}${place}, best first:`);
+		let number = start;
+		const last = Math.min(hits.length, start + page.limit);
+		renderList(
+			out,
+			hits,
+			{ offset: start, limit: page.limit, next: (shown) => `after=${continuation(hits, shown)}` },
+			(hit) => {
+				// What a short block leaves goes to the ones after it.
+				const share = Math.max(MIN_HIT_TOKENS, Math.floor(out.left / (last - number)));
+				number++;
+				return documentHit(number, hit, Math.min(share, out.left) - 1, search.weigh);
+			},
+		);
+	}
+	if (note) out.add(note);
+	return out.toString();
+}
+
+/** Where a result is, its citation, and what fits of its text. */
+function documentHit(number: number, hit: DocumentHit, maxTokens: number, weigh: (text: string) => number): string {
+	const { document, block } = hit;
+	const { start, end } = block;
+	const lines = start === end ? `${start}` : `${start}-${end}`;
+	const headings = hit.headings.map((heading) => heading.replace(/\s+/g, " ").trim());
+	let above = headings.join(" > ");
+	if (above.length > MAX_HEADINGS) above = `… > ${headings.at(-1)}`;
+	if (above.length > MAX_HEADINGS) above = `${above.slice(0, MAX_HEADINGS)}…`;
+	const place = `${number}. ${document.id}:${lines}${above && `  ${above}`}`;
+	const citation = formatCitation(cite(document, block));
+	const cutNote = `  [cut: ${end - start + 1} of ${end - start + 1} lines]`.length;
+	const room = maxTokens * 4 - place.length - citation.length - cutNote - 2;
+	const { text, cut } = excerpt(document.lines, start, end, room, weigh);
+	return `${place}${cut ? `  [cut: ${cut}]` : ""}\n${citation}\n${text}`;
+}
+
+/** The number of results already shown and a digest of them: if they are still the first, nothing is skipped or repeated. */
+function continuation(hits: DocumentHit[], shown: number): string {
+	const hash = createHash("sha256");
+	for (const { document, block } of hits.slice(0, shown)) {
+		hash.update(`${document.id}\0${spanDigest(document.lines, block.start, block.end).digest}\n`);
+	}
+	return `${shown}-${hash.digest("hex").slice(0, 8)}`;
+}
+
+/** Banner appended to every MCP answer: its own cost and, if it came from the index, how fresh that is. */
+export function formatFooter(text: string, status?: Pick<Status, "files" | "failed" | "lastSync">): string {
 	const tokens = estimateTokens(text);
 	const cost = tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : `${tokens}`;
+	if (!status) return `\n\n— ≈${cost} tokens`;
 	const failed = status.failed.length > 0 ? ` · ${status.failed.length} failed to parse` : "";
 	return `\n\n— ≈${cost} tokens · ${status.files} files indexed, synced ${ago(status.lastSync)}${failed}`;
 }

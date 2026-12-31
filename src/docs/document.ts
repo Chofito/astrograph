@@ -10,6 +10,9 @@ export interface Document {
 	lines: string[];
 }
 
+/** Documents cannot be searched, or not in the way that was asked. The message is for the user. */
+export class DocumentsError extends Error {}
+
 /** The lines that blocks and citations count: LF, CRLF or CR endings, without a byte order mark. */
 export function toLines(text: string): string[] {
 	return text.replace(/^\uFEFF/, "").split(/\r\n|\n|\r/);

@@ -13,7 +13,7 @@ description: Every CLI command and option.
 
 ## Query
 
-All query commands accept `--path <dir>` and re-sync changed files before answering.
+All query commands accept `--path <dir>` and, except `docs`, re-sync changed files before answering.
 Lookup stops at the Git root, including linked worktrees. Subdirectories never inherit
 a home or filesystem-root index. Run `astrograph init` in each checkout. Options accept `--kebab-case` or
 `--camelCase`; boolean options can be negated with `--no-…`.
@@ -31,6 +31,7 @@ a home or filesystem-root index. Run `astrograph init` in each checkout. Options
 | `trace <from> <to>` | `--max-depth` | The shortest static reference path. Each hop shows the reference location and names the member when expanding a class. With no path, says if the starting symbol has ambiguous calls. |
 | `explore <terms…>` | `--max-files` | Source blocks for every matching symbol, grouped by file. |
 | `rules <target>` | `--spec`, `--bindings`, `--evidence`, `--kind`, `--resume`, `--item`, `--view cases\|logs\|code`, `--offset` | Approved rules for a rule ID, operation or mapped symbol, and what is contradicted or unverified (experimental). |
+| `docs <queries…>` | `--in <file or folder>`, `--limit`, `--after` | Passages of the project's Markdown and MDX with the words of the queries. [Details](#docs). |
 | `files [dir]` | `--pattern`, `--format tree\|flat\|grouped`, `--max-depth` | Indexed files with symbol counts and parse errors. |
 | `status` | | Counts, resolution quality, parse failures. |
 
@@ -41,6 +42,41 @@ larger budget). Source code is shown with line numbers.
 A `<symbol>` can be a name (`addItem`), a qualified name (`CartService.addItem`,
 `App\Cart::add`, or a suffix like `Cart::add`), `path:name` (`src/cart.ts:addItem`), or an id
 from earlier output (`#123`).
+
+### docs
+
+```bash
+astrograph docs "refund limit days" "money back period" "refundWindow"
+```
+
+```text
+2 blocks in 2 documents, best first:
+1. docs/decisions.md:3-5  Decisions
+agcite1:file:docs/decisions.md:L3-5:decisions.ef99:c051f71e4357:t1.247.08a68422afca332b4b2f81c52bca4f78.5295
+3│ **2026-03-02 — A refund can be asked for within 30 days.**
+4│ *Why:* the payment provider keeps the original charge for 35 days. After that, the money
+5│ can only go back by bank transfer, which support does by hand. `refundWindowDays` has the limit.
+2. docs/support.md:6  Support > Orders
+agcite1:file:docs/support.md:L6:orders.e1a3:b44d28f18555:t1.48.69a4d991e02674f71f44fd0be1b60d01.b164
+6│ - After 30 days, send refunds by bank transfer.
+```
+
+`docs` searches the Markdown and MDX that Git tracks, with their current content, committed or not. It
+needs no index and writes nothing. Outside Git it is an error, because nothing says which files are
+meant to be shared.
+
+- **Queries.** One to five, each in quotes. It finds words, not meanings: word forms (`reschedule`,
+  `rescheduled`), parts of identifiers (`token` in `maxTokens`) and words without their accents. A passage
+  that several queries find ranks higher, so send synonyms and likely identifiers as separate queries,
+  in the language of the documents.
+- **Results.** A paragraph, a table, a code block or one item of a list, with its headings. A long one
+  shows its beginning and the parts that match, and says `[cut: 4 of 12 lines]`. The citation is always of
+  the whole passage. Raise `--max-tokens` or lower `--limit` to see more of each.
+- **More results.** Copy `--after` from the end of the answer. If the results you already
+  have changed or are no longer the first ones, the answer says so and starts again, so that none is
+  skipped or repeated in silence.
+- **`--in`** takes a path from the project root: `--in docs/adr`.
+- **`Not read: 2 (excluded: 1, symbolic link: 1).`** counts the documents that were left out, with the reason.
 
 ## Agents
 

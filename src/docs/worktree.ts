@@ -5,7 +5,7 @@ import ignore from "ignore";
 import { loadConfig } from "../core";
 import { DEFAULT_EXCLUDES } from "../core/config";
 import { indexDir } from "../core/project";
-import { type Document, toLines } from "./document";
+import { type Document, DocumentsError, toLines } from "./document";
 
 /**
  * The variables that tie git to one repository (`git rev-parse --local-env-vars`). Git sets some of them in
@@ -79,10 +79,16 @@ function trackedFiles(root: string): Map<string, { mode: string; object: string 
 	const env = { ...process.env };
 	for (const name of GIT_REPOSITORY_VARIABLES) delete env[name];
 	const options = { cwd: root, env, stdout: "pipe", stderr: "pipe" } as const;
-	const result = Bun.spawnSync(["git", "ls-files", "-z", "--stage"], options);
-	if (result.exitCode !== 0) {
-		const reason = result.stderr.toString().trim().split("\n")[0];
-		throw new Error(
+	let reason: string | undefined;
+	let result: Bun.SyncSubprocess<"pipe", "pipe"> | undefined;
+	try {
+		result = Bun.spawnSync(["git", "ls-files", "-z", "--stage"], options);
+		if (result.exitCode !== 0) reason = result.stderr.toString().trim().split("\n")[0];
+	} catch (error) {
+		reason = (error as Error).message; // Git is not installed.
+	}
+	if (!result || reason !== undefined) {
+		throw new DocumentsError(
 			`cannot read documents in ${root}: only the files that git tracks are read, because nothing else says which ones are meant to be shared (${reason})`,
 		);
 	}
@@ -103,11 +109,19 @@ function lookInside(root: string, path: string): Stats | string {
 	let stat: Stats | undefined;
 	for (const part of path.split("/")) {
 		current = join(current, part);
-		stat = lstatSync(current, { throwIfNoEntry: false });
+		try {
+			stat = lstatSync(current, { throwIfNoEntry: false });
+		} catch (error) {
+			return unreadable(error);
+		}
 		if (!stat) return "not in the working tree";
 		if (stat.isSymbolicLink()) return "symbolic link";
 	}
 	return stat?.isFile() ? stat : "not a regular file";
+}
+
+function unreadable(error: unknown): string {
+	return `not readable (${(error as NodeJS.ErrnoException).code})`;
 }
 
 /** The content of a regular file reached without crossing a link, or the reason not to read it. */
@@ -120,8 +134,7 @@ function readInside(root: string, path: string, maxFileSize: number): Buffer | s
 		// NONBLOCK: opening a named pipe would otherwise wait for a writer.
 		fd = openSync(join(root, path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 	} catch (error) {
-		const { code } = error as NodeJS.ErrnoException;
-		return `not readable (${code})`;
+		return unreadable(error);
 	}
 	try {
 		// And after opening, in case a folder was swapped for a link in between.

@@ -1,6 +1,6 @@
 ---
 name: astrograph
-description: Use Astrograph's local code graph before grep/read loops in TypeScript, JavaScript and PHP projects. Prefer it for "how does X work", who calls what, what a change affects, how A reaches B, and finding symbols by approximate name.
+description: Use Astrograph's local code graph before grep/read loops in TypeScript, JavaScript and PHP projects. Prefer it for "how does X work", who calls what, what a change affects, how A reaches B, finding symbols by approximate name, and why something was decided (it also searches the project's Markdown).
 ---
 
 # Astrograph
@@ -21,6 +21,7 @@ callees and source, which usually replaces several searches and file reads.
 | What breaks if I change X? | `astrograph_impact` | `astrograph impact <symbol>` |
 | What depends on or tests changed files? | `astrograph_affected` | `astrograph affected <files...>` |
 | Which approved rules govern X, and what is unverified? (needs a rule spec) | `astrograph_rules` | `astrograph rules <rule, operation or symbol> --spec <file> --bindings <file>` |
+| Why is it like this? What was decided or documented? | `astrograph_docs` | `astrograph docs "<query>" "<query>"` |
 | How does A reach B? | `astrograph_trace` | `astrograph trace <a> <b>` |
 | Show one symbol (and its code) | `astrograph_node` | `astrograph node <symbol> --include-code` |
 | Source for several names at once | `astrograph_explore` | `astrograph explore <names…>` |
@@ -37,10 +38,18 @@ earlier output; use `#id` when a result lists several symbols with the same name
   range for a fraction of the file's tokens. Then read only the lines you need, or call
   `astrograph_node` with `includeCode` for one symbol.
 - Every tool except `trace` and `status` takes `maxTokens`. Defaults are small; raise it only when the answer says it cut
-  something you need. Lists continue with `offset`.
+  something you need. Lists continue with `offset` (`docs` with `after`).
 - `astrograph_rules` ends with `resume=ag1~…`. Copy it exactly: alone it continues the answer, even
   in a new session, and with `item` and `view` it expands one entry. Any edit invalidates it.
 - The footer of each answer shows its approximate cost (`≈1.2k tokens`).
+
+## Searching the documents
+
+`astrograph_docs` finds words, not meanings. Do not send the question as it was asked: send 2–4 short
+queries in the language of the documents, one with its keywords, one with synonyms, one with likely
+identifiers (`["refund limit days", "money back period", "refundWindow"]`). If a long result is cut,
+read its lines or repeat with `limit: 1` and a larger `maxTokens`. Copy a citation (`agcite1:…`) exactly as it is when
+you save where something was decided. To continue, pass `after` from the end of the answer.
 
 ## Reading results
 
@@ -59,11 +68,11 @@ earlier output; use `#id` when a result lists several symbols with the same name
   total: check them before changing X, and before skipping tests. `impact` on a class counts calls to
   its members too. An empty `callees` or `trace` says when the starting symbol has some; `context`
   never does.
-- No `.astrograph/` directory: offer to run `astrograph init` in the project root.
+- No `.astrograph/` directory: offer to run `astrograph init` in the project root. Only `docs` works without it.
 
 ## When grep is the right tool
 
-Astrograph knows declarations and references, not text. Use grep (or your text search) first for:
+Astrograph knows declarations and references, and the text of Markdown, not other text. Use grep (or your text search) first for:
 
 - Literal text: error messages, log lines, SQL, string contents, comments.
 - Domain concepts that live in strings, fields or comments rather than in a symbol name

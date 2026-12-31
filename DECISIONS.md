@@ -7,6 +7,23 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 
 ---
 
+**2026-12-31 — `docs` continues with a digest of what was shown, and each list item is a result.**
+*Why:* these are the choices that the entry about word search left open.
+
+- **`after=5-f95c2fb3` instead of `offset=5`.** Nothing is stored between two calls, and an edit can move
+  results from one page to the other. `after` has the number of results shown and a digest of their text. If they are
+  still the first ones, the next page neither skips nor repeats. If not, the answer says so and starts
+  again. An edit that does not change them is not announced, because it does no harm. A digest of all
+  the documents would be simpler to explain, but would restart after every unrelated edit.
+- **One result per list item**, because that is what a citation of a rule has to cover. The experiment had
+  whole lists as one block. On its 60 questions, never used to adjust anything, an accepted passage is
+  still among the first five for 82% if the result has to start where the accepted block does, and for 85% if any item
+  of an accepted list counts. The first result is right less often, 50% instead of 55%.
+- **The excerpt starts with the beginning of the block**, then has what matches. The first line of a
+  decision is its title, and without it the reader cannot tell whether to open it.
+
+*Revisit if:* agents often ask again because one item without its list was not enough.
+
 **2026-12-31 — A citation is one plain string, found by the digest of the quoted span.**
 *Why:* people save citations in their own files, so this format cannot change later, while the
 splitter and the search engine can. Its parts are separated by `:`
