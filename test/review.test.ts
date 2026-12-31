@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runSpec } from "../src/cli/spec";
@@ -631,5 +631,26 @@ export function importBookings(raw: string) {
 		const tightOut = Bun.stripANSI(tight.stdout);
 		expect(tightOut).toContain("omitted (budget reached; raise --max-tokens");
 		expect(estimateTokens(tightOut)).toBeLessThan(350);
+	});
+
+	test("CLI spec review --base-dir uses the baseline index when the path is an alias", async () => {
+		const baseDir = createProjectDir("alias-base", BASELINE_FILES);
+		const { "src/untyped-caller.ts": _removed, ...remaining } = BASELINE_FILES;
+		const propDir = createProjectDir("alias-prop", remaining);
+		for (const dir of [baseDir, propDir]) {
+			const project = Project.open(dir, { create: true });
+			await project.sync();
+			project.close();
+		}
+		const alias = join(workRoot, "alias");
+		symlinkSync(baseDir, alias);
+		for (const dir of [baseDir, alias]) {
+			const res = await runSpec(
+				["review", "specs/rooms.yaml", "--base-dir", dir, "--bindings", "specs/rooms.bindings.yaml", "--path", propDir],
+				{ cwd: propDir },
+			);
+			expect(res.exitCode).toBe(0);
+			expect(Bun.stripANSI(res.stdout)).toContain("[removed-symbol] src/untyped-caller.ts:forwardReschedule");
+		}
 	});
 });

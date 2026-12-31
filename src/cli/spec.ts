@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { findProjectRoot, Project, type SymbolInfo } from "../core";
 import {
@@ -462,7 +462,7 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 		} else if (baseDir) {
 			baselineSourceRev = computeSourceRevision(baseDir).revision;
 			const baseRoot = findProjectRoot(baseDir);
-			if (baseRoot && resolve(baseRoot) === resolve(baseDir)) {
+			if (baseRoot && baseRoot === realpathSync(baseDir)) {
 				baseProject = Project.open(baseRoot);
 				await baseProject.sync();
 			}

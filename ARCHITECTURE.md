@@ -83,9 +83,10 @@ revision it describes, the MCP server syncs before every `rules` call.
    pass over in-memory maps of symbols and imports, paged through the refs table.
 
 Project discovery follows the physical path up to the nearest Git marker (file or directory).
-It checks the checkout itself, rejects symlinked index directories and never inherits a home or
-filesystem-root index. MCP resolves the root before every cache lookup so creating a nested
-checkout changes the next request even during the sync cooldown.
+It checks the checkout itself, refuses an index that is or contains a symlink (except
+`config.json`) and never inherits a home or filesystem-root index. MCP resolves the root before
+every cache lookup so creating a nested checkout changes the next request even during the sync
+cooldown.
 
 The MCP server runs steps 1–4 before each tool call (at most every 2 s, except for `rules`); a sync with no changes
 is a stat walk. There is no daemon, no watcher, no lock file: SQLite (WAL, busy timeout)

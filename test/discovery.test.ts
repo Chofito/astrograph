@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -37,6 +46,36 @@ test("a home index is never inherited by a CLI query", () => {
 test("a symlinked index does not open its target or fall back to a parent", () => {
 	symlinkSync(join(root, ".astrograph"), join(child, ".astrograph"));
 	expect(findProjectRoot(child)).toBeUndefined();
+});
+
+test.each(["init", "init --force"])("%s refuses a symlinked index directory", (command) => {
+	const target = join(root, "target");
+	mkdirSync(target);
+	writeFileSync(join(target, "graph.db"), "keep");
+	symlinkSync(target, join(child, ".astrograph"));
+	const result = Bun.spawnSync(["bun", bin, ...command.split(" ")], { cwd: child });
+	expect(result.exitCode).toBe(2);
+	expect(result.stderr.toString()).toContain("symbolic link");
+	expect(readdirSync(target)).toEqual(["graph.db"]);
+	expect(readFileSync(join(target, "graph.db"), "utf8")).toBe("keep");
+});
+
+test.each([".gitignore", "graph.db", "graph.db-wal"])("init never writes through a symlinked %s", (name) => {
+	const target = join(root, "target");
+	writeFileSync(target, "keep");
+	mkdirSync(join(child, ".astrograph"));
+	symlinkSync(target, join(child, ".astrograph", name));
+	const result = Bun.spawnSync(["bun", bin, "init"], { cwd: child });
+	expect(result.exitCode).toBe(2);
+	expect(result.stderr.toString()).toContain("symbolic link");
+	expect(readFileSync(target, "utf8")).toBe("keep");
+});
+
+test("a file path finds the project that contains it", () => {
+	const file = join(child, "src", "a.ts");
+	writeFileSync(file, "export const a = 1;\n");
+	mkdirSync(join(child, ".astrograph"));
+	expect(findProjectRoot(file)).toBe(child);
 });
 
 test("a path alias follows the actual checkout boundary", () => {

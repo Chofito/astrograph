@@ -7,6 +7,14 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 
 ---
 
+**2026-12-31 — Project lookup stops at the Git root and never inherits a home index.**
+*Why:* an uninitialized worktree used to resolve to any index above it, so a query could read and
+re-sync an unrelated, much larger tree (an index in the home directory covers everything in it).
+Asking for `astrograph init` is cheaper than an answer about the wrong project. The same trust
+boundary applies to the index itself: a cloned repository can ship links, so an index that is or
+contains one is refused instead of written through.
+*Revisit if:* people need one index across several checkouts (then select it with `--path`).
+
 **2026-12-31 — A package or global root explains a miss; it does not veto a project match.**
 *Why:* `z.string().min()` is a library call, but `container.resolve(UserService).save()` and
 `useContext(Auth).logout()` start at a package and return project objects. Marking every such chain
