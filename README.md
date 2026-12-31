@@ -367,15 +367,14 @@ bun test
 ```
 
 `test/shipped-behavior.test.ts` compares Astrograph's own CLI with examples approved in closed issues
-(`test/fixtures/spec/shipped-behavior.yaml`). To review a change with them, save the observations
-inside `.astrograph/`, where they do not change the source revision:
+(`test/fixtures/spec/shipped-behavior.yaml`). To review a change with them, on observations collected
+at that moment:
 
 ```bash
-ASTROGRAPH_OBSERVATIONS=.astrograph/observations.json bun test test/shipped-behavior.test.ts
-bun run dev -- spec check test/fixtures/spec/shipped-behavior.yaml --evidence .astrograph/observations.json
-bun run dev -- spec review test/fixtures/spec/shipped-behavior.yaml --base main \
-  --bindings test/fixtures/spec/shipped-behavior.bindings.yaml --evidence .astrograph/observations.json
+bun run self-review        # against main, or: bun run self-review <ref>
 ```
+
+It exits `1` when an approved example does not pass, and writes only inside `.astrograph/`.
 
 The web site (landing + docs) lives in `apps/site` and is built separately.
 

@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runSpec } from "../src/cli/spec";
@@ -11,6 +11,8 @@ import {
 	diffDirectoryFiles,
 	type EvidenceDocument,
 	formatChangeReview,
+	listGitChangedFiles,
+	readGitFileAtRef,
 	reviewChange,
 	validateBindingsSource,
 	validateSpecSource,
@@ -753,5 +755,112 @@ describe("change review — paths through symbolic links", () => {
 			expect(res.text).toContain(message);
 			expect(res.exitCode).toBe(1);
 		}
+	});
+});
+
+describe("change review — project in a subdirectory of the repository", () => {
+	for (const project of ["", "packages/app"]) {
+		test(`lists changed files by their name in the project (${project || "repository root"})`, () => {
+			const repo = createProjectDir("names-repo", {});
+			const root = join(repo, project);
+			for (const [rel, content] of Object.entries({
+				"src/reunión.ts": "export const a = 1;\n",
+				"src/two words.ts": "export const b = 2;\n",
+				"src/before.ts": "export const renamed = 'same content on both sides';\n",
+			})) {
+				mkdirSync(dirname(join(root, rel)), { recursive: true });
+				writeFileSync(join(root, rel), content);
+			}
+			runGit(repo, ["init", "-q"]);
+			runGit(repo, ["add", "-A"]);
+			runGit(repo, ["commit", "-q", "-m", "base"]);
+
+			writeFileSync(join(root, "src/reunión.ts"), "export const a = 10;\n");
+			writeFileSync(join(root, "src/two words.ts"), "export const b = 20;\n");
+			runGit(root, ["mv", "src/before.ts", "src/después.ts"]);
+			writeFileSync(join(root, "src/nueva sala.ts"), "export const c = 3;\n");
+			writeFileSync(join(root, "src/año.ts"), "export const d = 4;\n");
+			if (project) writeFileSync(join(repo, "outside.ts"), "export const e = 5;\n");
+
+			expect(listGitChangedFiles(root, "HEAD")).toEqual(
+				["src/año.ts", "src/después.ts", "src/nueva sala.ts", "src/reunión.ts", "src/two words.ts"].sort(),
+			);
+		});
+	}
+
+	test("reads names with outer spaces, and a ref named like a file", () => {
+		const repo = createProjectDir("odd-names-repo", {
+			" spaced.yaml": "spaced\n",
+			"spaced.yaml": "other\n",
+			main: "file\n",
+		});
+		runGit(repo, ["init", "-q", "-b", "main"]);
+		runGit(repo, ["add", "-A"]);
+		runGit(repo, ["commit", "-q", "-m", "base"]);
+		writeFileSync(join(repo, " spaced.yaml"), "changed\n");
+
+		expect(readGitFileAtRef(repo, "main", " spaced.yaml")).toBe("spaced\n");
+		expect(listGitChangedFiles(repo, "main")).toEqual([" spaced.yaml"]);
+		expect(() => listGitChangedFiles(repo, "--cached")).toThrow("--cached");
+	});
+
+	test("CLI spec review never resolves bindings in an index above the project", async () => {
+		const repo = createProjectDir("root-index-repo", BASELINE_FILES);
+		const root = join(repo, "packages/app");
+		for (const [rel, content] of Object.entries(BASELINE_FILES)) {
+			mkdirSync(dirname(join(root, rel)), { recursive: true });
+			writeFileSync(join(root, rel), content);
+		}
+		runGit(repo, ["init", "-q"]);
+		runGit(repo, ["add", "-A"]);
+		runGit(repo, ["commit", "-q", "-m", "base"]);
+		// The project loses both bound symbols. The same path at the root still has them.
+		writeFileSync(join(root, "src/booking.ts"), "export const empty = true;\n");
+		const index = Project.open(repo, { create: true });
+		await index.sync();
+		index.close();
+
+		const args = ["review", "specs/rooms.yaml", "--bindings", "specs/rooms.bindings.yaml", "--base", "HEAD"];
+		const out = Bun.stripANSI((await runSpec(args, { cwd: root })).stdout);
+		expect(out).toContain("DRIFT DETECTED");
+		expect(out).not.toContain("NO DRIFT DETECTED");
+		expect(out).toContain("bindings & scope: 2 broken");
+		expect(out).toContain("run `astrograph init` in the project directory");
+	});
+
+	test("CLI spec review --base reads the baseline of the project, not of the repository root", async () => {
+		const spec = "specs/sala de reunión.yaml";
+		const bindings = "specs/sala de reunión.bindings.yaml";
+		// The same names at the repository root must not be taken for the project's baseline.
+		const repo = createProjectDir("mono-repo", {
+			[spec]: BASELINE_SPEC.replace("gapMinutes: 14", "gapMinutes: 1"),
+			[bindings]: BASELINE_BINDINGS.replace("uniqueRescheduleSlot", "elsewhere"),
+		});
+		const root = join(repo, "packages/app");
+		for (const [rel, content] of Object.entries({
+			...BASELINE_FILES,
+			[spec]: BASELINE_SPEC,
+			[bindings]: BASELINE_BINDINGS,
+		})) {
+			mkdirSync(dirname(join(root, rel)), { recursive: true });
+			writeFileSync(join(root, rel), content);
+		}
+		runGit(repo, ["init", "-q"]);
+		runGit(repo, ["add", "-A"]);
+		runGit(repo, ["commit", "-q", "-m", "base"]);
+		renameSync(join(root, "src/untyped-caller.ts"), join(root, "src/llamada sin tipo.ts"));
+		const index = Project.open(root, { create: true });
+		await index.sync();
+		index.close();
+
+		const res = await runSpec(["review", spec, "--bindings", bindings, "--base", "HEAD"], { cwd: root });
+
+		expect(res.stderr).toBe("");
+		expect(res.exitCode).toBe(0);
+		const out = Bun.stripANSI(res.stdout);
+		// The project's spec and bindings did not change; the renamed caller did.
+		expect(out).toContain("spec drift: 0 changed");
+		expect(out).toContain("bindings & scope: 0 broken · 0 removed");
+		expect(out).toContain("[removed-symbol] src/untyped-caller.ts:forwardReschedule");
 	});
 });
