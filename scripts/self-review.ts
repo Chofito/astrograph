@@ -5,7 +5,7 @@
  *
  * Exits 1 when an approved example does not pass. Writes only inside `.astrograph/`.
  */
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
@@ -18,7 +18,6 @@ const run = (command: string[], output: "inherit" | "pipe", env = {}) =>
 const astrograph = (...args: string[]) => run(["bun", "src/bin.ts", ...args], "inherit").exitCode;
 
 // Older observations must never stand in for this revision.
-mkdirSync(join(ROOT, ".astrograph"), { recursive: true });
 rmSync(join(ROOT, OBSERVATIONS), { force: true });
 const tests = run(["bun", "test", "test/shipped-behavior.test.ts"], "pipe", { ASTROGRAPH_OBSERVATIONS: OBSERVATIONS });
 if (!existsSync(join(ROOT, OBSERVATIONS))) {
