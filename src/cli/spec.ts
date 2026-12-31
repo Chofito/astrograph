@@ -23,6 +23,7 @@ import {
 	readGitFileAtRef,
 	renderRules,
 	resolveBindings,
+	resolveGitCommit,
 	reverseLookupBindings,
 	reviewChange,
 	type SpecDiagnostic,
@@ -567,7 +568,7 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 				? listGitChangedFiles(proposedDir, baseRef)
 				: baseDir
 					? diffDirectoryFiles(baseDir, proposedDir)
-					: [];
+					: undefined;
 
 	const proposedSourceRev = stringValue(parsed.values, "source-rev") ?? computeSourceRevision(proposedDir).revision;
 
@@ -584,7 +585,10 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 			await proposedProject.sync();
 		}
 
-		if (baseRef) {
+		// The baseline code is only read to compare it with the project's index.
+		if (baseRef && !proposedProject) {
+			baselineSourceRev = `git:${resolveGitCommit(proposedDir, baseRef)}`;
+		} else if (baseRef) {
 			const extracted = extractGitRefToTemp(proposedDir, baseRef);
 			baselineSourceRev = extracted.revision;
 			baseCleanup = extracted.cleanup;
@@ -593,7 +597,7 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 		} else if (baseDir) {
 			baselineSourceRev = computeSourceRevision(baseDir).revision;
 			const baseRoot = findProjectRoot(baseDir);
-			if (baseRoot && baseRoot === realpathSync(baseDir)) {
+			if (proposedProject && baseRoot && baseRoot === realpathSync(baseDir)) {
 				baseProject = Project.open(baseRoot);
 				await baseProject.sync();
 			}
