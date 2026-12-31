@@ -59,6 +59,20 @@
 - JS/TS: barrels that import a name and export it on its own line (`import { User } from
   "./user"; export { User }`) now resolve. References through them used to stay unresolved. The
   index is rebuilt on first use.
+- JS/TS: calls on a chain that starts at a package import or a runtime global
+  (`z.string().min(1)`, `expect(x).toBe(y)`, `new Date().getTime()`) and calls on a value returned
+  by one (`const qc = useQueryClient(); qc.invalidateQueries()`) are `external` instead of
+  `unresolved` when no project method has that name, also when the package is re-exported by a local
+  barrel or loaded by a `require("pkg")` inside a function. Project matches still come first, so a
+  package call that returns a project object (`container.resolve(UserService).save()`) keeps its
+  `inferred` edge. On the reference repositories the
+  unresolved share drops, for example trpc 20.4% → 11.8% and umami 23.3% → 13.4%.
+- JS/TS: a parameter or local named like a runtime global or a package import
+  (`function run(process: Job) { process.start() }`) is no longer reported as `external`; calls on
+  it are matched like those on any other untyped value, so some become `inferred`, `ambiguous` or
+  `unresolved` (`const module = await start(); module.close()` now matches a unique project `close`,
+  as it would under any other variable name). The index is rebuilt on first use
+  (`SCHEMA_VERSION` bumped to `9`).
 - `trace` now shows the correct file and line for each reference, including single-hop paths,
   and names the member when a class reaches the next symbol through that member.
 

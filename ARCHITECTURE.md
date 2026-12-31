@@ -70,10 +70,13 @@ revision it describes, the MCP server syncs before every `rules` call.
      static extraction.
    - *references*: `call`, `new`, `extends`, `implements`, `render` (JSX), each with the called
      name, a receiver (`this`, `$this->repo`, an identifier, or `?` when it is an expression), and
-     optional type hints computed in the file (see below). JS/TS also records `type` (a name in a
-     type position: annotations, generics, interface and type alias bodies) and `use` (a name read
-     as a value: a callback argument, `X.y`, `{ X }`), only for names bound in the file (imports
-     and top-level declarations) so their volume stays bounded. `callees` and `trace` skip `type`.
+     optional type hints computed in the file (see below). JS/TS adds the *root*: the identifier the
+     expression starts from (`z` in `z.string().min()`, `f` for a call on a local `x = f()`, `"pkg"`
+     for names from a local `require("pkg")`), empty when a parameter or any other local hides that
+     name and after a cast. JS/TS also records `type` (a name
+     in a type position: annotations, generics, interface and type alias bodies) and `use` (a name
+     read as a value: a callback argument, `X.y`, `{ X }`), only for names bound in the file
+     (imports and top-level declarations) so their volume stays bounded. `callees` and `trace` skip `type`.
    - *imports* (JS/TS): bindings and re-exports, all in one table.
    The tree is freed immediately, and each batch of 100 files is written in one transaction.
 4. **Link.** If anything changed, every reference is re-resolved (see Resolution). It is a linear
@@ -86,7 +89,7 @@ serializes concurrent writers.
 ## Data model
 
 `files` (path, lang, size, mtime, hash, error) → `symbols` (name, qualified_name, kind,
-parent_id, lines, signature, return_type), `refs` (from_id, kind, name, receiver, hints,
+parent_id, lines, signature, return_type), `refs` (from_id, kind, name, receiver, root, hints,
 target_id, resolution), `imports` and `test_fallbacks` (suite_id, kind, reason, runner, lines).
 Deleting a file cascades. Source code is **not** stored: code shown in results is read from disk
 at query time.
@@ -130,6 +133,15 @@ Rules, in order:
   imports; unqualified function calls try `Ns\f` then the global `f`, as PHP does.
 - **Anything else**: the unique-method-name fallback (`inferred` / `ambiguous`), except for
   names that are almost always builtins (`map`, `push`, `then`, `get`…), which are `external`.
+- **JS/TS roots**: when the fallback finds no project method, a reference whose root is a package
+  import (also through a local barrel) or a runtime global is `external` instead of `unresolved`:
+  `z.string().min()`, `new Date().getTime()`, `const qc = useQueryClient(); qc.invalidateQueries()`.
+  A local namespace stays local even when its default export comes from a package.
+  The fallback goes first because a package call can return a project object
+  (`container.resolve(UserService).save()`). `require`, `module` and `exports` are not such roots:
+  they lead back to project files. A name hidden by a parameter or local is never a package or
+  global, and is matched like any untyped value whatever it is called; the exception is a local
+  `require` of a bare specifier that matches no indexed file or `paths` alias, which counts as a package.
 
 JS/TS specifiers resolve against the set of indexed files only: relative paths (with extension
 swapping `.js`→`.ts` and `index.*`), the nearest `tsconfig.json`/`jsconfig.json` `paths` and

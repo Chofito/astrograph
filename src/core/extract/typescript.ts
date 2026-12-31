@@ -1,5 +1,6 @@
 import type { Node, Tree } from "web-tree-sitter";
 import {
+	type ExtractedRef,
 	type ExtractedSymbol,
 	type Extraction,
 	type RefKind,
@@ -23,6 +24,17 @@ interface Scope {
 	inDynamicSuite: boolean;
 	/** Known receiver types: `x` from `const x = new Foo()` or `x: Foo`, `this.db` from fields. */
 	types: Map<string, string>;
+}
+
+/**
+ * Names bound inside a function or block, plus destructured file-level names (which are not symbols).
+ * The value is `f` for `x = f()`, `"pkg"` (quoted) for `x = require("pkg")`, else null.
+ */
+interface Bindings {
+	parent: Bindings | null;
+	isFunction: boolean;
+	/** Created on the first name: most blocks bind nothing. */
+	names?: Map<string, string | null>;
 }
 
 type TestApi = "describe" | "test" | "it" | "beforeAll" | "beforeEach" | "afterAll" | "afterEach";
@@ -54,6 +66,27 @@ const CURRIED_MODIFIERS = new Set(["if", "skipIf", "each"]);
 const TEST_SYMBOL_KINDS = new Set<SymbolKind>(["suite", "test", "hook"]);
 
 const FUNCTION_VALUES = new Set(["arrow_function", "function_expression", "function", "generator_function"]);
+const FUNCTION_SCOPES = new Set([
+	...FUNCTION_VALUES,
+	"function_declaration",
+	"generator_function_declaration",
+	"method_definition",
+	// Signatures only bind their own parameters: `(document: string) => void` hides nothing outside.
+	"function_signature",
+	"method_signature",
+	"abstract_method_signature",
+	"call_signature",
+	"construct_signature",
+	"function_type",
+	"constructor_type",
+]);
+/**
+ * Nodes whose identifier and pattern children are names they bind: JS parameters, `x => …`,
+ * `function x() {}` as a value, `catch (x)`. An arrow's body can match too: at worst, a default value
+ * that uses the same name is left `unresolved`.
+ */
+const BINDING_PARENTS = new Set(["formal_parameters", "arrow_function", "function_expression", "catch_clause"]);
+const BLOCK_SCOPES = new Set(["statement_block", "for_statement", "for_in_statement", "catch_clause", "switch_body"]);
 const MAX_DEPTH = 1500;
 
 /** Extracts declarations, calls, JSX renders, inheritance, module bindings and Bun tests from a JS/TS tree. */
@@ -61,6 +94,10 @@ export function extractTypeScript(tree: Tree): Extraction {
 	const out: Extraction = { symbols: [], refs: [], imports: [], testFallbacks: [] };
 	const root = tree.rootNode;
 	const testImports = scanTestImports(root);
+	const fileBindings: Bindings = { parent: null, isFunction: true };
+	let bindings = fileBindings;
+	/** Roots are settled once the walk ends: a binding may come after its use (`var`, nested functions). */
+	const roots: { ref: ExtractedRef; bindings: Bindings }[] = [];
 
 	const addSymbol = (
 		node: Node,
@@ -89,10 +126,14 @@ export function extractTypeScript(tree: Tree): Extraction {
 
 	const addRef = (kind: RefKind, target: Node | null, scope: Scope, line: number) => {
 		if (!target) return;
-		const { name, receiver } = splitTarget(target);
+		const { name, receiver, root } = splitTarget(target);
 		if (!name) return;
 		const type = receiver ? scope.types.get(receiver) : undefined;
-		out.refs.push({ kind, from: scope.owner, name, receiver, hints: type ? [type] : null, line });
+		const ref: ExtractedRef = { kind, from: scope.owner, name, receiver, root, hints: type ? [type] : null, line };
+		// `this.x = f()`: the field's value comes from f.
+		if (receiver?.startsWith("this.") && type?.startsWith("()")) ref.root = type.slice(2);
+		if (ref.root) roots.push({ ref, bindings });
+		out.refs.push(ref);
 	};
 
 	/**
@@ -101,11 +142,15 @@ export function extractTypeScript(tree: Tree): Extraction {
 	 */
 	const uses: { kind: "type" | "use"; node: Node; owner: number | null }[] = [];
 
-	const visitChildren = (node: Node, scope: Scope, depth: number) => {
+	// `node.type` crosses into WASM on every read, so the walk reads it once per node and passes it on.
+	const visitChildren = (node: Node, scope: Scope, depth: number, type = node.type) => {
+		const outer = bindings;
+		bindings = openBindings(node, type, outer);
 		for (let i = 0; i < node.namedChildCount; i++) {
 			const child = node.namedChild(i);
-			if (child) visit(child, scope, depth + 1);
+			if (child) visit(child, scope, depth + 1, type);
 		}
+		bindings = outer;
 	};
 
 	const childScope = (
@@ -293,6 +338,7 @@ export function extractTypeScript(tree: Tree): Extraction {
 				continue;
 			}
 			if (nameNode.type !== "identifier") {
+				bindPattern(nameNode, node.type === "variable_declaration" ? functionBindings(bindings) : bindings);
 				if (value) visit(value, scope, 0);
 				continue;
 			}
@@ -533,9 +579,10 @@ export function extractTypeScript(tree: Tree): Extraction {
 		return true;
 	};
 
-	const visit = (node: Node, scope: Scope, depth: number): void => {
+	const visit = (node: Node, scope: Scope, depth: number, parentType = ""): void => {
 		if (depth > MAX_DEPTH) return;
-		switch (node.type) {
+		const nodeType = node.type;
+		switch (nodeType) {
 			case "import_statement":
 				if (scope.topLevel) visitImport(node);
 				return;
@@ -564,6 +611,17 @@ export function extractTypeScript(tree: Tree): Extraction {
 				const binding = node.childForFieldName("name") ?? node.childForFieldName("pattern");
 				const type = declaredType(node);
 				if (binding?.type === "identifier" && type) scope.types.set(binding.text, type);
+				if (binding && nodeType === "variable_declarator") {
+					const target = parentType === "variable_declaration" ? functionBindings(bindings) : bindings;
+					const required = type === "()require" ? requiredPackage(node.childForFieldName("value")) : undefined;
+					bindPattern(
+						binding,
+						target,
+						required ?? (binding.type === "identifier" && type?.startsWith("()") ? type.slice(2) : null),
+					);
+				} else if (binding) {
+					bindPattern(binding, bindings);
+				}
 				break;
 			}
 			case "type_identifier":
@@ -572,6 +630,7 @@ export function extractTypeScript(tree: Tree): Extraction {
 				return;
 			case "identifier":
 			case "shorthand_property_identifier":
+				if (BINDING_PARENTS.has(parentType)) bindPattern(node, bindings);
 				uses.push({ kind: "use", node, owner: scope.owner });
 				return;
 			case "jsx_opening_element":
@@ -582,22 +641,117 @@ export function extractTypeScript(tree: Tree): Extraction {
 			}
 			default:
 				// Nested declarations are not symbols: their refs fold into the owner.
-				if (scope.topLevel && isDeclaration(node.type)) {
+				if (scope.topLevel && isDeclaration(nodeType)) {
 					visitDeclaration(node, scope, false, node);
 					return;
 				}
+				if (BINDING_PARENTS.has(parentType)) bindPattern(node, bindings);
+				if (VALUE_DECLARATIONS.has(nodeType)) {
+					const name = node.childForFieldName("name");
+					if (name) bind(bindings, name.text);
+				}
 				// Callbacks at file level or suite level are not file scope.
-				if ((scope.topLevel || scope.allowTests) && FUNCTION_VALUES.has(node.type)) {
-					visitChildren(node, { ...scope, topLevel: false, allowTests: false }, depth);
+				if ((scope.topLevel || scope.allowTests) && FUNCTION_VALUES.has(nodeType)) {
+					visitChildren(node, { ...scope, topLevel: false, allowTests: false }, depth, nodeType);
 					return;
 				}
 		}
-		visitChildren(node, scope, depth);
+		visitChildren(node, scope, depth, nodeType);
 	};
 
 	visitChildren(root, childScope(null, { topLevel: true, allowTests: true }), 0);
+	for (const { ref, bindings } of roots) ref.root = freeRoot(ref, bindings);
+	for (const s of out.symbols) {
+		// `const { fetch } = deps; const x = fetch()`: that `fetch` is neither an import nor the global.
+		if (s.returnType?.startsWith("()") && fileBindings.names?.has(s.returnType.slice(2))) s.returnType = undefined;
+	}
 	addUses(out, uses);
 	return out;
+}
+
+/** The bindings in force for a node's children: a new level for functions and blocks. Parameters are bound as the walk meets them. */
+function openBindings(node: Node, type: string, outer: Bindings): Bindings {
+	const isFunction = FUNCTION_SCOPES.has(type);
+	if (!isFunction && !BLOCK_SCOPES.has(type)) return outer;
+	const inner: Bindings = { parent: outer, isFunction };
+	if (type === "for_in_statement") {
+		const kind = node.childForFieldName("kind")?.text;
+		const left = node.childForFieldName("left");
+		if (kind && left) bindPattern(left, kind === "var" ? functionBindings(outer) : inner);
+	}
+	return inner;
+}
+
+function bind(bindings: Bindings, name: string, value: string | null = null) {
+	bindings.names ??= new Map();
+	bindings.names.set(name, value);
+}
+
+/** Where `var` lands. */
+function functionBindings(bindings: Bindings): Bindings {
+	let current = bindings;
+	while (!current.isFunction && current.parent) current = current.parent;
+	return current;
+}
+
+/** Binds every name a pattern declares: `x`, `{ a, b: c = 1, ...rest }`, `[a, b]`. */
+function bindPattern(pattern: Node, bindings: Bindings, value: string | null = null) {
+	switch (pattern.type) {
+		case "identifier":
+		case "shorthand_property_identifier_pattern":
+			bind(bindings, pattern.text, value);
+			return;
+		case "pair_pattern": {
+			const target = pattern.childForFieldName("value");
+			if (target) bindPattern(target, bindings, value);
+			return;
+		}
+		case "assignment_pattern":
+		case "object_assignment_pattern": {
+			const target = pattern.childForFieldName("left");
+			if (target) bindPattern(target, bindings, value);
+			return;
+		}
+		case "object_pattern":
+		case "array_pattern":
+		case "rest_pattern":
+			for (let i = 0; i < pattern.namedChildCount; i++) {
+				const child = pattern.namedChild(i);
+				if (child) bindPattern(child, bindings, value);
+			}
+	}
+}
+
+/** `"pkg"`, quotes included, for `require("pkg")`; undefined for paths, bundler aliases (`@/x`, `~/x`, `#x`) and expressions. */
+function requiredPackage(value: Node | null): string | undefined {
+	const source = value ? requireSource(value) : undefined;
+	return source !== undefined && /^(@[\w.-]+\/)?\w/.test(source) ? `"${source}"` : undefined;
+}
+
+function isBound(name: string, from: Bindings): boolean {
+	for (let scope: Bindings | null = from; scope; scope = scope.parent) if (scope.names?.has(name)) return true;
+	return false;
+}
+
+/**
+ * The file-level name or global a reference starts from, or null when a parameter or local hides it.
+ * A call on a local `x = f()` starts from `f`; names from a local `require("pkg")` start from `"pkg"`.
+ */
+function freeRoot(ref: ExtractedRef, from: Bindings): string | null {
+	let root = ref.root ?? null;
+	let followed = false;
+	for (let scope: Bindings | null = from; root && scope; ) {
+		const value: string | null | undefined = scope.names?.get(root);
+		if (value === undefined) {
+			scope = scope.parent;
+			continue;
+		}
+		if (value?.startsWith('"')) return isBound("require", scope) ? null : value;
+		if (followed || value === null || value === root || ref.receiver !== root) return null;
+		root = value;
+		followed = true;
+	}
+	return root;
 }
 
 /**
@@ -617,7 +771,7 @@ function addUses(out: Extraction, uses: { kind: "type" | "use"; node: Node; owne
 	}
 	const seen = new Set<string>();
 	for (const { kind, node, owner } of uses) {
-		const { name, receiver } = splitTarget(node);
+		const { name, receiver, root } = splitTarget(node);
 		if (!name) continue;
 		if (receiver === null ? !bound.has(name) : !namespaces.has(receiver)) continue;
 		if (isNameOrCallee(node)) continue;
@@ -625,7 +779,7 @@ function addUses(out: Extraction, uses: { kind: "type" | "use"; node: Node; owne
 		const key = `${kind} ${owner} ${receiver} ${name} ${line}`;
 		if (seen.has(key)) continue;
 		seen.add(key);
-		out.refs.push({ kind, from: owner, name, receiver, hints: null, line });
+		out.refs.push({ kind, from: owner, name, receiver, root, hints: null, line });
 	}
 }
 
@@ -656,6 +810,15 @@ function lineOf(node: Node): number {
 	return node.startPosition.row + 1;
 }
 
+/** Nested declarations that bind a value; types never hide one. */
+const VALUE_DECLARATIONS = new Set([
+	"function_declaration",
+	"generator_function_declaration",
+	"class_declaration",
+	"abstract_class_declaration",
+	"enum_declaration",
+]);
+
 function isDeclaration(type: string): boolean {
 	return (
 		type === "function_declaration" ||
@@ -671,37 +834,77 @@ function isDeclaration(type: string): boolean {
 	);
 }
 
+interface Target {
+	name: string | undefined;
+	receiver: string | null;
+	/** The identifier the expression starts from: `z` in `z.string().min`, `foo` in `foo`. */
+	root: string | null;
+}
+
 /** `foo` → {foo, null}; `a.b` → {b, "a"}; `this.x.y` → {y, "this.x"}; `Foo<T>` → {Foo, null}. */
-function splitTarget(node: Node): { name: string | undefined; receiver: string | null } {
+function splitTarget(node: Node): Target {
 	switch (node.type) {
 		case "identifier":
 		case "type_identifier":
 		case "shorthand_property_identifier":
-			return { name: node.text, receiver: null };
+			return { name: node.text, receiver: null, root: node.text };
 		case "member_expression":
 		case "nested_identifier":
 		case "nested_type_identifier": {
 			const property = node.childForFieldName("property") ?? node.childForFieldName("name") ?? node.lastNamedChild;
 			const object = node.childForFieldName("object") ?? node.childForFieldName("module") ?? node.firstNamedChild;
-			const receiver = object?.text ?? null;
-			return {
-				name: property?.text.replace(/^#/, ""),
-				// "?" marks a receiver too complex to name (call chains, literals).
-				receiver: receiver && receiver.length <= 80 && /^[\w$#.]+$/.test(receiver) ? receiver : "?",
-			};
+			const text = object?.text ?? "";
+			const name = property?.text.replace(/^#/, "");
+			// "?" marks a receiver too complex to name (call chains, literals).
+			if (text.length > 80 || !/^[\w$#.]+$/.test(text))
+				return { name, receiver: "?", root: object && chainRoot(object) };
+			const first = text.split(".", 1)[0] as string;
+			return { name, receiver: text, root: first === "this" || first === "super" ? null : first };
 		}
 		case "generic_type": {
 			const inner = node.childForFieldName("name") ?? node.firstNamedChild;
-			return inner ? splitTarget(inner) : { name: undefined, receiver: null };
+			return inner ? splitTarget(inner) : { name: undefined, receiver: null, root: null };
 		}
 		case "call_expression": {
 			// Mixins: `class A extends mixin(B)` → record the mixin call target.
 			const fn = node.childForFieldName("function");
-			return fn ? splitTarget(fn) : { name: undefined, receiver: null };
+			return fn ? splitTarget(fn) : { name: undefined, receiver: null, root: null };
 		}
 		default:
-			return { name: undefined, receiver: null };
+			return { name: undefined, receiver: null, root: null };
 	}
+}
+
+/**
+ * The identifier a call chain starts from: `z` in `z.string().min()`, `Date` in `new Date().getTime()`.
+ * None through a cast: `(JSON.parse(raw) as Config)` is whatever the cast says, not JSON's.
+ */
+function chainRoot(node: Node): string | null {
+	let current: Node | null = node;
+	for (let depth = 0; current && depth < 64; depth++) {
+		switch (current.type) {
+			case "identifier":
+				return current.text;
+			case "member_expression":
+			case "subscript_expression":
+				current = current.childForFieldName("object");
+				break;
+			case "call_expression":
+				current = current.childForFieldName("function");
+				break;
+			case "new_expression":
+				current = current.childForFieldName("constructor");
+				break;
+			case "parenthesized_expression":
+			case "non_null_expression":
+			case "await_expression":
+				current = current.namedChild(0);
+				break;
+			default:
+				return null;
+		}
+	}
+	return null;
 }
 
 function memberNameOf(member: Node): string | undefined {

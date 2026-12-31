@@ -55,6 +55,12 @@ export interface ExtractedRef {
 	name: string;
 	/** `this`, `super`, `parent`, `self`, `static`, an identifier, or null for a bare call. */
 	receiver: string | null;
+	/**
+	 * JS/TS only: the identifier the reference starts from (`z` in `z.string().min()`, `f` for a call on
+	 * `x = f()`), if it names a file-level binding or a global, or `"pkg"` (quoted) for names from a local
+	 * `require("pkg")`. Null when a parameter or any other local hides it.
+	 */
+	root?: string | null;
 	/** PHP only: fully qualified target candidates, most specific first. */
 	hints: string[] | null;
 	line: number;

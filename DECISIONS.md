@@ -7,6 +7,16 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 
 ---
 
+**2026-12-31 — A package or global root explains a miss; it does not veto a project match.**
+*Why:* `z.string().min()` is a library call, but `container.resolve(UserService).save()` and
+`useContext(Auth).logout()` start at a package and return project objects. Marking every such chain
+`external` before the unique-method-name fallback dropped 28,735 `inferred` edges on the five
+reference repositories, and nothing in the index tells the real ones apart. So the fallback runs first and the root only turns a remaining `unresolved` into
+`external`. The cost: a library call whose method name matches a project method still shows as
+`inferred` or `ambiguous`, and a local object wrapped by a package call (`useMemo(() => ({ run }))`)
+counts as `external`. Both are cheaper than hiding a caller from `impact`.
+*Revisit if:* wrong `inferred` edges from library chains are shown to mislead answers.
+
 **2026-12-31 — Continuation handles carry their whole query and are refused on any other revision.**
 *Why:* an agent that lost its context, or a second agent, must be able to continue from one string.
 A server-side cursor would need state that dies with the process. An `offset` alone needs the original
