@@ -31,8 +31,8 @@ annotation) or a `use` (the name is read as a value: passed as a callback, `X.op
 | `exact` | Proven through a binding: a local declaration, an import, a namespace, `this`, or a declared type. |
 | `inferred` | The receiver's type is unknown, but exactly one project method has that name. |
 | `ambiguous` | The receiver's type is unknown and several project methods share the name. |
-| `external` | The target is outside the project: a package, a PHP class that is not indexed, a runtime global or builtin. |
-| `unresolved` | None of the above. |
+| `external` | The target is outside the project: a package, a PHP class that is not indexed, a runtime global or builtin. In JS/TS this includes call chains that start at one (`z.string().min()`) when no project method has the called name. |
+| `unresolved` | None of the above: usually a local callback, or a call on an untyped value whose method is not in the project. |
 
 ## Where types come from
 

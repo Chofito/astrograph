@@ -52,6 +52,109 @@ const FILES: Record<string, string> = {
 		export function listUsers(ids: string[]): UserDto[] {
 			return ids.filter((id) => UserStatus.options.includes(id)).map(toUserDto);
 		}`,
+	"src/services.ts": `
+		export class UserService { saveUser() {} }
+		export class AuthService { logout() {} }
+		export class Config { applySettings() {} }
+		export class Workflow { runStep() {} getStage() { return new Workflow(); } }
+		export class PluginA { install() {} }
+		export class PluginB { install() {} }
+		export class Rule { checkRule(v: string) { return v; } }
+		export const makeRule = () => new Rule();`,
+	"src/schema.ts": `
+		import * as yup from "yup";
+		export { z } from "zod";
+		export { yup };`,
+	"src/requires.ts": `
+		import React, { View } from "react";
+		import { UserService } from "./services";
+		export function reqChain() { jest.mock("x", () => { const React = require("react"); return React.forwardRef(1).vanish(); }); }
+		export function reqPlain() { const React = require("react"); React.vanish(); }
+		export function reqUnimported() { const lib = require("lib"); lib.vanish(); lib.a().vanish(); }
+		export function reqScoped() { const lib = require("@scope/lib/sub"); lib.a().vanish(); }
+		export function reqBuiltin() { const fs = require("node:fs"); fs.a().vanish(); }
+		export function reqDestructured() { const { View, Text: T } = require("react-native"); View.a().vanish(); T.vanish(); }
+		export function reqBare() { const { vanish } = require("lib"); vanish(); }
+		export function reqFactory() { const make = require("lib"); const x = make(); x.vanish(); }
+		export function reqDi() { const { container } = require("lib"); container.resolve(UserService).saveUser(); }
+
+		export function reqRelative() { const React = require("./services"); React.a().vanish(); React.vanish(); }
+		export function reqTsAlias() { const React = require("@lib/db"); React.a().vanish(); React.vanish(); }
+		export function reqAliasMiss() { const React = require("@lib/generated"); React.a().vanish(); React.vanish(); }
+		export function reqBundlerAlias() { const a = require("@/db"); a.vanish(); const b = require("~/db"); b.vanish(); const c = require("#db"); c.vanish(); }
+		export function reqDynamic(name: string) { const React = require(name); React.a().vanish(); }
+		export function reqParam(require: Unknown) { const React = require("react"); React.a().vanish(); React.vanish(); }
+		export function reqOuterLocal() { const require = loader(); return () => { const React = require("react"); React.a().vanish(); }; }
+		export function reqRebound() { const React = require("react"); return (React: Unknown) => React.a().vanish(); }`,
+	"src/create-require.ts": `
+		import { createRequire } from "node:module";
+		const require = createRequire(import.meta.url);
+		export function reqCreated() { const React = require("react"); React.a().vanish(); }`,
+	"src/module-names.ts": `
+		export class Socket { hangUp() {} }
+		export async function namedModule() { const module = await startUp(); module.hangUp(); }
+		export async function namedOther() { const mod = await startUp(); mod.hangUp(); }`,
+	"src/mixed.ts": `
+		import { z } from "zod";
+		export default z;
+		export function localFromBarrel() { return {}; }`,
+	"src/chains.ts": `
+		import * as mixed from "./mixed";
+		const mixedCjs = require("./mixed");
+		export function mixedNamespace() { mixed.localFromBarrel().vanish(); }
+		export function mixedRequire() { mixedCjs.localFromBarrel().vanish(); }
+		import { inject, container, useContext, useMemo, useQueryClient, z } from "pkg";
+		import * as ns from "pkg";
+		import { UserService, AuthService, Config, Workflow, makeRule } from "./services";
+		import { z as barrelZ, yup } from "./schema";
+		const moduleClient = useQueryClient();
+		const { document } = makeDom();
+
+		export function packageChain(v: string) { z.string().min(1).brand(v); }
+		export function globalChain() { new Date().getTime(); }
+		export function dottedGlobal() { process.env.HOME.padStart(9); }
+		export function packageValue() { const qc = useQueryClient(); qc.invalidateQueries(); }
+		export function modulePackageValue() { moduleClient.invalidateQueries(); }
+		export async function globalValue() { const res = await fetch("/"); res.arrayBuffer(); }
+		export function barrelChain() { barrelZ.string().min(1); }
+		export function barrelValue() { const v = barrelZ.string(); const w = barrelZ(); w.min(1); return v; }
+		export function barrelNamespaceChain() { yup.string().min(1); }
+
+		export function diChain() { container.resolve(UserService).saveUser(); }
+		export function diValue() { const s = inject(UserService); s.saveUser(); }
+		export class DiField { private svc = inject(UserService); run() { this.svc.saveUser(); } }
+		export function hookChain() { useContext(AuthCtx).logout(); }
+		export function hookValue() { const svc = useMemo(() => new AuthService(), []); svc.logout(); }
+		export function ambiguousChain() { container.resolve(TOKEN).install(); }
+		export function localFactory(v: string) { makeRule().checkRule(v); }
+		export function unknownRoot() { mystery().vanish(); }
+
+		export function castChain(raw: string) { (JSON.parse(raw) as Config).applySettings(); }
+		export function castUnknown(raw: string) { (JSON.parse(raw) as Config).vanish(); }
+		export function satisfiesUnknown(raw: string) { (JSON.parse(raw) satisfies Config).vanish(); }
+		export function requireLocal() { require("./services").vanish(); }
+		export function requireValue() { const lib = require("./services"); lib.vanish(); }
+		export function commonJsExports() { module.exports.api.vanish(); }
+
+		export function typedParam(process: Workflow) { process.getStage().runStep(); }
+		export function shadowedChain(process: Unknown) { process.getStage().vanish(); }
+		export function shadowedPlain(process: Unknown) { process.vanish(); }
+		export function shadowedDotted(process: Unknown) { process.env.vanish(); }
+		export function shadowedCall(fetch: () => void) { fetch(); }
+		export function shadowedCallChain(Date: () => Unknown) { Date().vanish(); }
+		export function shadowedImport(z: Unknown) { z.string().vanish(); }
+		export function shadowedImportPlain(z: Unknown) { z.vanish(); }
+		export function shadowedNamespace(ns: Unknown) { ns.vanish(); }
+		export function shadowedFactory(useQueryClient: () => Unknown) { const qc = useQueryClient(); qc.vanish(); }
+		export function shadowedDestructured({ a: { process }, ...document }: Unknown) { process.x().vanish(); document.x().vanish(); }
+		export function shadowedLoop(list: Unknown[]) { for (const process of list) process.x().vanish(); }
+		export function shadowedCatch() { try { f(); } catch (process) { process.x().vanish(); } }
+		export function shadowedHoisted() { process.x().vanish(); if (1) { var process = 1; } function f() {} }
+		export function shadowedClosure(process: Unknown) { return () => process.x().vanish(); }
+		export function shadowedTopLevel() { document.x().vanish(); }
+
+		export function siblingBlock() { { const process = 1; } process.memoryUsage().heapUsed.toFixed(); }
+		export function typeOnlyParam(cb: (process: string) => void) { process.memoryUsage().heapUsed.toFixed(); }`,
 	"src/models/account.ts": `export class Account { close() {} }`,
 	"src/models/index.ts": `import { Account } from "./account";\nexport { Account, Account as Acct };`,
 	"src/accounts.ts": `
@@ -243,6 +346,107 @@ describe("JS/TS resolution", () => {
 		if (!listUsers) throw new Error("no listUsers");
 		// Callees are what a symbol calls and uses; the types it mentions are left out.
 		expect(project.graph.callees(listUsers).map((e) => e.symbol?.name)).toEqual(["UserStatus", "toUserDto"]);
+	});
+
+	/** `name:resolution[ target]` of each call in a function of src/chains.ts, bindings excluded. */
+	const outcome = (fn: string, ...names: string[]) => {
+		const symbol = project.graph.lookup(fn).symbol;
+		if (!symbol) throw new Error(`no symbol ${fn}`);
+		// Per reference: `callees` merges the calls of one symbol to the same name.
+		const rows = project.db
+			.query<{ name: string; resolution: string; target: string | null }, [number]>(
+				`SELECT r.name, r.resolution, t.qualified_name AS target FROM refs r
+				 LEFT JOIN symbols t ON t.id = r.target_id WHERE r.from_id = ? ORDER BY r.id`,
+			)
+			.all(symbol.id);
+		return rows
+			.filter((r) => names.includes(r.name))
+			.map((r) => (r.target ? `${r.resolution} ${r.target}` : r.resolution));
+	};
+
+	test.each([
+		["packageChain", "brand"],
+		["globalChain", "getTime"],
+		["dottedGlobal", "padStart"],
+		["packageValue", "invalidateQueries"],
+		["modulePackageValue", "invalidateQueries"],
+		["globalValue", "arrayBuffer"],
+		["barrelChain", "min"],
+		["barrelValue", "min"],
+		["barrelNamespaceChain", "min"],
+		["siblingBlock", "toFixed"],
+		["typeOnlyParam", "toFixed"],
+		["reqChain", "vanish"],
+		["reqPlain", "vanish"],
+		["reqUnimported", "vanish"],
+		["reqScoped", "vanish"],
+		["reqBuiltin", "vanish"],
+		["reqDestructured", "vanish"],
+		["reqBare", "vanish"],
+		["reqFactory", "vanish"],
+	])("a package or global root is external: %s", (fn, name) => {
+		expect(new Set(outcome(fn, name))).toEqual(new Set(["external"]));
+	});
+
+	test.each([
+		["diChain", "saveUser", "inferred UserService.saveUser"],
+		["diValue", "saveUser", "inferred UserService.saveUser"],
+		["DiField.run", "saveUser", "inferred UserService.saveUser"],
+		["hookChain", "logout", "inferred AuthService.logout"],
+		["hookValue", "logout", "inferred AuthService.logout"],
+		["ambiguousChain", "install", "ambiguous"],
+		["localFactory", "checkRule", "inferred Rule.checkRule"],
+		["castChain", "applySettings", "inferred Config.applySettings"],
+		["typedParam", "runStep", "inferred Workflow.runStep"],
+		["typedParam", "getStage", "exact Workflow.getStage"],
+		["reqDi", "saveUser", "inferred UserService.saveUser"],
+	])("a package call that may return a project object keeps its edge: %s.%s", (fn, name, expected) => {
+		expect(outcome(fn, name)).toEqual([expected]);
+	});
+
+	test.each([
+		"unknownRoot",
+		"castUnknown",
+		"satisfiesUnknown",
+		"mixedNamespace",
+		"mixedRequire",
+		"requireLocal",
+		"requireValue",
+		"commonJsExports",
+		"reqRelative",
+		"reqTsAlias",
+		"reqAliasMiss",
+		"reqBundlerAlias",
+		"reqDynamic",
+		"reqParam",
+		"reqOuterLocal",
+		"reqRebound",
+		"reqCreated",
+		"shadowedChain",
+		"shadowedPlain",
+		"shadowedDotted",
+		"shadowedCallChain",
+		"shadowedImport",
+		"shadowedImportPlain",
+		"shadowedNamespace",
+		"shadowedFactory",
+		"shadowedDestructured",
+		"shadowedLoop",
+		"shadowedCatch",
+		"shadowedHoisted",
+		"shadowedClosure",
+		"shadowedTopLevel",
+	])("a cast, require, local or unknown root is not called external: %s", (fn) => {
+		expect(new Set(outcome(fn, "vanish"))).toEqual(new Set(["unresolved"]));
+	});
+
+	test("an untyped local is matched by method name whatever it is called", () => {
+		expect(outcome("namedOther", "hangUp")).toEqual(["inferred Socket.hangUp"]);
+		expect(outcome("namedModule", "hangUp")).toEqual(outcome("namedOther", "hangUp"));
+	});
+
+	test("a bare call to a parameter named like a global is not the global", () => {
+		expect(outcome("shadowedCall", "fetch")).toEqual(["unresolved"]);
 	});
 
 	test("JSX renders are references", () => {
@@ -504,11 +708,12 @@ describe("named tests, shared setup and fallbacks", () => {
 		const tempRoot = mkdtempSync(join(tmpdir(), "astrograph-rebuild-"));
 		try {
 			writeFileSync(join(tempRoot, "index.ts"), "export function ping() { return 1; }\n");
-			const dbPath = join(tempRoot, INDEX_DIR, "index.db");
+			const dbPath = join(tempRoot, INDEX_DIR, "graph.db");
 			mkdirSync(dirname(dbPath), { recursive: true });
 			const stale = new Database(dbPath, { create: true });
 			stale.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-			stale.query("INSERT INTO meta (key, value) VALUES ('schema_version', '7')").run();
+			stale.query("INSERT INTO meta (key, value) VALUES ('schema_version', '8')").run();
+			stale.exec("CREATE TABLE leftover (id INTEGER)");
 			stale.close();
 
 			const rebuilt = Project.open(tempRoot);
@@ -517,6 +722,7 @@ describe("named tests, shared setup and fallbacks", () => {
 					.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'")
 					.get()?.value;
 				expect(version).toBe(SCHEMA_VERSION);
+				expect(rebuilt.db.query("SELECT name FROM sqlite_master WHERE name = 'leftover'").all()).toEqual([]);
 				await rebuilt.sync();
 				expect(rebuilt.graph.lookup("ping").symbol?.name).toBe("ping");
 			} finally {

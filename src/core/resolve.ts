@@ -63,6 +63,12 @@ export class ModuleResolver {
 		return this.resolvePackage(specifier);
 	}
 
+	/** Whether a `paths` pattern claims the specifier, even if its target is not indexed (generated code). */
+	isAlias(fromFile: string, specifier: string): boolean {
+		const paths = this.configFor(posix.dirname(fromFile))?.paths ?? [];
+		return paths.some(([pattern]) => pattern !== "*" && matchPattern(pattern, specifier) !== undefined);
+	}
+
 	private tryFile(path: string): string | undefined {
 		const base = posix.normalize(path).replace(/\/$/, "");
 		if (base.startsWith("..")) return undefined;

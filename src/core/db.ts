@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 
 /** Bump when the schema, extraction or linking output changes; old indexes are rebuilt, never migrated. */
-export const SCHEMA_VERSION = "8";
+export const SCHEMA_VERSION = "9";
 
 const SCHEMA = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -44,6 +44,7 @@ CREATE TABLE refs (
 	kind TEXT NOT NULL,
 	name TEXT NOT NULL,
 	receiver TEXT,
+	root TEXT,
 	hints TEXT,
 	line INTEGER NOT NULL,
 	target_id INTEGER,
