@@ -157,12 +157,11 @@ describe("rules — summary", () => {
 		expect(entries(await ask(dir, { target, ...FILES, maxTokens: 10_000 }))).toEqual(seen);
 	});
 
-	test("omitted entries are counted by outcome, and even a tiny budget advances", async () => {
+	test("omitted entries are counted by outcome", async () => {
 		const dir = createProject(largeFixture(0));
-		const text = await ask(dir, { target: "rooms.reschedule", ...FILES, maxTokens: 1 });
+		const text = await ask(dir, { target: "rooms.reschedule", ...FILES, maxTokens: 160 });
 		expect(entries(text)).toEqual(["mismatch rooms.r02"]);
 		expect(text).toContain("… 11 more (1 mismatch, 1 error, 1 setup-failed, 2 stale, 2 missing, 2 skipped, 2 pass)");
-		expect(entries(await ask(dir, { resume: handleIn(text), maxTokens: 1 }))).toEqual(["mismatch rooms.r09"]);
 	});
 
 	test("a static binding never counts as an observation", async () => {
@@ -285,6 +284,136 @@ describe("rules — detail views", () => {
 		for (let i = 0; i < 60; i++) expect(logs).toContain(`log line ${i}`);
 		expect(logs).toContain("source: harness.ts:9");
 		expect((await readAll("code")).join("\n")).toContain("6│ \t\treturn gap >= 15; // SOURCE_MARKER");
+	});
+});
+
+describe("rules — budget", () => {
+	/** Long but realistic: two operations, wide payloads, a rationale and a minified source line. */
+	const wide = { text: "x".repeat(900), nested: { list: Array.from({ length: 60 }, (_, i) => i) } };
+	const longFixture = () => {
+		const spec: SpecDocument = {
+			version: 1,
+			operations: [op("rooms.create"), op("rooms.reschedule")],
+			rules: [
+				rule("rooms.minimum-turnover-between-bookings", ["rooms.create", "rooms.reschedule"], {
+					title: "Long title ".repeat(30).trim(),
+					rationale: "Long reason. ".repeat(80).trim(),
+					examples: Array.from({ length: 4 }, (_, i) => ({
+						name: `${"long case name ".repeat(12)}${i}`,
+						input: { i, ...wide },
+						expected: { allowed: false, ...wide },
+					})),
+				}),
+			],
+		};
+		return { spec, bindings: { "rooms.create": "src/rooms.ts:Rooms.create", "rooms.reschedule": "src/wide.ts:wide" } };
+	};
+	const create = () => {
+		const dir = createProject(longFixture());
+		write(dir, "src/wide.ts", `export function wide() { return "${"m".repeat(2000)}"; }\n`);
+		return dir;
+	};
+	const attempt = (dir: string, args: Args) =>
+		ask(dir, args).then(
+			(text) => ({ text, error: "" }),
+			(error: Error) => ({ text: "", error: error.message }),
+		);
+
+	test("the reported query fits 200 and keeps the status, the handle and what was cut", async () => {
+		const project = resolve(import.meta.dir, "fixtures/spec");
+		const dir = mkdtempSync(join(workRoot, "reported-"));
+		for (const name of ["navigation-callers.yaml", "navigation-callers.bindings.yaml"]) {
+			write(dir, `test/fixtures/spec/${name}`, await Bun.file(join(project, name)).text());
+		}
+		write(dir, "src/core/graph.ts", "export class Graph {\n\tcallers() {}\n}\n");
+		const args = {
+			target: "src/core/graph.ts:Graph.callers",
+			spec: "test/fixtures/spec/navigation-callers.yaml",
+			bindings: "test/fixtures/spec/navigation-callers.bindings.yaml",
+		};
+		for (const maxTokens of [200, 300]) {
+			const text = await ask(dir, { ...args, maxTokens });
+			expect(text.length / 4).toBeLessThanOrEqual(maxTokens);
+			expect(entries(text)).toEqual(["missing navigation.reexport-alias"]);
+			expect(text).toContain("1 missing");
+			expect(text).toContain("no evidence file");
+			expect(text).toContain("static binding");
+			expect(text).toContain("cut");
+			expect(text).toMatch(/item=(1|<number>) view=cases/);
+			const details = await ask(dir, { resume: handleIn(text), item: 1, view: "cases", maxTokens });
+			expect(details.length / 4).toBeLessThanOrEqual(maxTokens);
+			expect(details).toContain("When a barrel imports a symbol");
+		}
+	});
+
+	test("every answer fits its budget or names the smallest one that works", async () => {
+		const dir = create();
+		const start = handleIn(await ask(dir, { target: "rooms.minimum-turnover-between-bookings", ...FILES }));
+		let refused = 0;
+		for (const view of ["summary", "cases", "logs", "code"]) {
+			for (const maxTokens of [1, 100, 140, 170, 200, 260, 400, 700]) {
+				const { text, error } = await attempt(dir, { resume: start, view, maxTokens });
+				if (text) {
+					expect(estimateTokens(text)).toBeLessThanOrEqual(maxTokens);
+					expect(handleIn(text)).not.toBe("");
+					continue;
+				}
+				refused++;
+				expect(error).toMatch(/^maxTokens=\d+ is too small/);
+				expect(estimateTokens(error)).toBeLessThan(40);
+				const minimum = Number(/maxTokens=(\d+)\.?$/.exec(error)?.[1]);
+				expect(minimum).toBeGreaterThan(maxTokens);
+				expect((await attempt(dir, { resume: start, view, maxTokens: minimum })).text).not.toBe("");
+				expect((await attempt(dir, { resume: start, view, maxTokens: minimum - 1 })).error).toContain("too small");
+			}
+		}
+		expect(refused).toBeGreaterThan(0);
+	}, 20_000);
+
+	test("paging at a tight budget returns the same rows as one large answer", async () => {
+		const dir = create();
+		const start = handleIn(await ask(dir, { target: "rooms.minimum-turnover-between-bookings", ...FILES }));
+		for (const view of ["cases", "logs", "code"]) {
+			// Rows are indented or start with a line number; group lines repeat on every page.
+			const rows = (text: string) =>
+				(text
+					.split("\n\n")
+					.slice(1, -1)
+					.join("\n\n")
+					.match(/^(?: {2}|\d+│).*$/gm) ?? []) as string[];
+			const whole = await ask(dir, { resume: start, view, maxTokens: 100_000 });
+			expect(whole).toContain("End of list");
+			const paged: string[] = [];
+			let resume = start;
+			for (let page = 0; page < 500; page++) {
+				const text = await ask(dir, { resume, maxTokens: 220, ...(page === 0 ? { view } : {}) });
+				expect(estimateTokens(text)).toBeLessThanOrEqual(220);
+				paged.push(...rows(text));
+				if (!/^… \d+ more/m.test(text)) break;
+				resume = handleIn(text);
+			}
+			expect(paged).toEqual(rows(whole));
+			expect(paged.length).toBeGreaterThan(5);
+		}
+	});
+
+	test("candidate lists and unmapped answers respect the budget too", async () => {
+		const spec: SpecDocument = {
+			version: 1,
+			operations: [op("rooms.create")],
+			rules: [rule("rooms.turnover", ["rooms.create"])],
+		};
+		const dir = createProject({ spec, bindings: {} });
+		for (let i = 0; i < 6; i++) write(dir, `src/a-rather-long-directory-name/${i}/rooms.ts`, SOURCE);
+		const full = await ask(dir, { target: "Rooms.create", ...FILES });
+		expect(full).toContain("… at least 2 more");
+		const short = await ask(dir, { target: "Rooms.create", ...FILES, maxTokens: 90 });
+		expect(estimateTokens(short)).toBeLessThanOrEqual(90);
+		expect(short).toContain("is ambiguous");
+		expect(short).toMatch(/… at least [3-7] more/);
+		for (const target of ["Rooms.create", "src/rooms.ts:Rooms.create"]) {
+			await expect(ask(dir, { target, ...FILES, maxTokens: 5 })).rejects.toThrow("too small");
+		}
 	});
 });
 

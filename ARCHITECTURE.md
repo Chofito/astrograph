@@ -40,7 +40,8 @@ grouped by rule and operation without changing the checked-out branch.
 
 `rules` is a catalog tool over the same files (`spec/rules.ts`). It ranks (rule, operation) pairs by
 their worst case outcome and prints summaries. Cases, logs and code are separate views, split into
-rows so any of them can be paged to the end. Its continuation handle (`spec/handle.ts`) is stateless:
+rows so any of them can be paged to the end. A page never exceeds its budget: if one row does not
+fit it is shortened, and if the shortest form does not fit either the query fails with the budget it needs. Its continuation handle (`spec/handle.ts`) is stateless:
 paths, target, view and offset, plus digests of the spec, source revision (with the index config),
 bindings and evidence, and a checksum. A mismatch refuses the handle. Because the answer names the
 revision it describes, the MCP server syncs before every `rules` call.

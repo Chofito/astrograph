@@ -84,11 +84,22 @@ interface Row {
 	text: string;
 	/** Follows the row unless this page already shows the same text. */
 	once?: string;
+	/** Shorter versions for a tight budget, longest first. Each says what it leaves out. */
+	short?: string[];
 	outcome?: PairOutcome;
 }
 
-/** Longest line in a detail view. Longer text continues on the next rows, so paging can reach all of it. */
-const LINE_CHARS = 320;
+interface Header {
+	full: string[];
+	/** For a budget the full header would eat; says what it leaves out. */
+	short: string;
+}
+
+/**
+ * Longest line in a detail view. Longer text continues on the next rows, so paging can reach all of
+ * it. Short enough for one row, its group and a handle to fit in about 200 tokens.
+ */
+const LINE_CHARS = 160;
 
 export function queryRules(graph: Graph, input: RulesInput): string {
 	const from = input.resume === undefined ? undefined : decodeHandle(input.resume);
@@ -120,14 +131,17 @@ export function queryRules(graph: Graph, input: RulesInput): string {
 	};
 	if (from) rejectOtherRevision(from, revisions);
 
-	const resolved = resolveTarget(graph, spec, target, from?.kind ?? input.kind);
+	const resolved = resolveTarget(graph, spec, target, from?.kind ?? input.kind, input.maxTokens);
 	if (typeof resolved === "string") return resolved;
 	if (resolved.kind === "symbol" && !bindings) {
 		throw new RulesQueryError("a symbol target needs bindings: the YAML file that maps operations to symbols");
 	}
 	const { pairs, notes } = selectPairs(graph, spec, bindings, evaluation.cases, resolved);
 	if (pairs.length === 0) {
-		return [`No rule in ${specFile.name} is linked to ${resolved.kind} ${resolved.id}.`, ...notes].join("\n");
+		return withinBudget(
+			[`No rule in ${specFile.name} is linked to ${resolved.kind} ${resolved.id}.`, ...notes].join("\n"),
+			input.maxTokens,
+		);
 	}
 
 	const item = input.item ?? (input.view === "summary" ? undefined : from?.item);
@@ -161,15 +175,25 @@ export function queryRules(graph: Graph, input: RulesInput): string {
 	if (unmatched.length > 0) {
 		notes.push(`${unmatched.length} observation(s) match no approved case (listed at the end of view=logs).`);
 	}
-	const header = [
-		`Rules for ${resolved.kind} ${resolved.id}: ${pairs.length} rule/operation pair(s), ${tally(pairs.map((p) => p.outcome))}`,
-		`spec ${specFile.name} ${shortRevision(evaluation.specRevision)} · source ${shortRevision(sourceRevision)} · ${evidenceFile ? `evidence ${evidenceFile.name}` : "no evidence file given"}`,
-		`Bindings are static links, not evidence.${current > 0 ? ` Editing source makes ${current} current observation(s) stale.` : ""}`,
-		...notes,
-	];
+	const subject = `Rules for ${resolved.kind} ${resolved.id}: ${pairs.length} rule/operation pair(s), ${tally(pairs.map((p) => p.outcome))}`;
+	const revisionLine = `spec ${specFile.name} ${shortRevision(evaluation.specRevision)} · source ${shortRevision(sourceRevision)} · ${evidenceFile ? `evidence ${evidenceFile.name}` : "no evidence file given"}`;
+	const summary = handle.view === "summary";
+	const cutNotes = summary ? notes.length + (current > 0 ? 1 : 0) : 0;
+	const cut = ["revisions", ...(cutNotes > 0 ? [`${cutNotes} note(s)`] : [])].join(" and ");
+	const header: Header = {
+		full: summary
+			? [
+					subject,
+					revisionLine,
+					`Bindings are static links, not evidence.${current > 0 ? ` Editing source makes ${current} current observation(s) stale.` : ""}`,
+					...notes,
+				]
+			: [subject, revisionLine],
+		short: `${subject}${evidenceFile ? "" : "; no evidence file"}. Header cut (${cut}); raise maxTokens.`,
+	};
 
 	const chosen = pairs.map((pair, i) => ({ pair, n: i + 1 })).filter(({ n }) => item === undefined || n === item);
-	if (handle.view === "summary") return renderPage(header, summaryRows(pairs), offset, handle, input.maxTokens);
+	if (summary) return renderPage(header, summaryRows(pairs), offset, handle, input.maxTokens);
 	const rows =
 		handle.view === "cases"
 			? chosen.flatMap(({ pair, n }) => caseRows(pair, n))
@@ -179,7 +203,7 @@ export function queryRules(graph: Graph, input: RulesInput): string {
 						...(item === undefined ? unmatchedRows(unmatched) : []),
 					]
 				: codeRows(graph, chosen);
-	return renderPage(header.slice(0, 2), rows, offset, handle, input.maxTokens);
+	return renderPage(header, rows, offset, handle, input.maxTokens);
 }
 
 /** Resolves inside the project only: a handle has to mean the same file in another checkout. */
@@ -225,6 +249,7 @@ function resolveTarget(
 	spec: SpecDocument,
 	target: string,
 	kind: TargetKind | undefined,
+	maxTokens: number,
 ): { kind: TargetKind; id: string; symbol?: SymbolInfo } | string {
 	// `#id` from another answer is only valid for this index: turn it into a path before it can reach a handle.
 	const byId = /^#\d+$/.test(target) ? graph.lookup(target).symbol : undefined;
@@ -235,21 +260,28 @@ function resolveTarget(
 	if (symbol.status !== "missing") kinds.push("symbol");
 	const matching = kind ? kinds.filter((k) => k === kind) : kinds;
 
-	if (matching.length > 1) return `"${target}" names a ${matching.join(" and a ")}; pass kind=${matching.join("|")}.`;
+	if (matching.length > 1) {
+		const text = `"${target}" names a ${matching.join(" and a ")}; pass kind=${matching.join("|")}.`;
+		return withinBudget(text, maxTokens);
+	}
 	const only = matching[0];
 	if (only === "rule" || only === "operation") return { kind: only, id: target };
 	if (symbol.symbol && only) {
 		return { kind: only, id: `${symbol.symbol.path}:${symbol.symbol.qualifiedName}`, symbol: symbol.symbol };
 	}
-	const lines = [
-		only
-			? `"${target}" is ambiguous: ${symbol.reason}. Pass one as path:qualifiedName.`
-			: `No ${kind ?? "rule, operation or symbol"} matches "${target}".`,
-	];
+	const problem = only
+		? `"${target}" is ambiguous: ${symbol.reason}. Pass one as path:qualifiedName.`
+		: `No ${kind ?? "rule, operation or symbol"} matches "${target}".`;
 	const candidates = kind === undefined || kind === "symbol" ? symbol.candidates : [];
-	for (const c of candidates.slice(0, 5)) lines.push(`  ${c.path}:${c.qualifiedName} (${c.kind}, line ${c.startLine})`);
-	if (candidates.length > 5) lines.push(`  … at least ${candidates.length - 5} more; use astrograph_search`);
-	return lines.join("\n");
+	const listing = (shown: number) =>
+		[
+			problem,
+			...candidates.slice(0, shown).map((c) => `  ${c.path}:${c.qualifiedName} (${c.kind}, line ${c.startLine})`),
+			...(shown < candidates.length ? [`  … at least ${candidates.length - shown} more; use astrograph_search`] : []),
+		].join("\n");
+	let shown = Math.min(5, candidates.length);
+	while (shown > 0 && estimateTokens(listing(shown)) > maxTokens) shown--;
+	return withinBudget(listing(shown), maxTokens);
 }
 
 function selectPairs(
@@ -357,12 +389,23 @@ function summaryRows(pairs: Pair[]): Row[] {
 		const { rule, binding, cases, outcome } = pair;
 		const lines = [
 			`${i + 1}. [${outcome}] ${rule.id} · ${binding.operation.id} — ${clip(rule.title, 100)}`,
-			`   binding: ${bindingLine(pair)}`,
+			`   static binding: ${bindingLine(pair)}`,
 			`   observations: ${cases.length === 0 ? "no approved case covers this operation" : tally(cases.map((c) => c.outcome))}`,
 			...cases.slice(0, 2).map((c) => `   - ${clip(c.caseName, 80)}: ${caseLine(c)}`),
 		];
 		if (cases.length > 2) lines.push(`   … ${cases.length - 2} more case(s) in view=cases item=${i + 1}`);
-		return { text: lines.join("\n"), once: `   why (${rule.id}): ${clip(rule.rationale, 140)}`, outcome };
+		const title = `${i + 1}. [${outcome}] ${rule.id} · ${binding.operation.id}`;
+		const details = `item=${i + 1} view=cases`;
+		const short = [
+			[
+				title,
+				`   static binding: ${bindingLine(pair)}`,
+				`   observations: ${tally(cases.map((c) => c.outcome)) || "no approved case"}`,
+				`   cut: title, why, ${cases.length} case(s); see ${details}`,
+			].join("\n"),
+			`${title}; static binding ${binding.status}; cut: title, why, ${cases.length} case(s), entry point; see ${details}`,
+		];
+		return { text: lines.join("\n"), once: `   why (${rule.id}): ${clip(rule.rationale, 140)}`, short, outcome };
 	});
 }
 
@@ -510,52 +553,72 @@ function splitText(text: string): string[] {
 }
 
 /**
- * Header, the rows that fit from `offset`, and how to go on. At least one row is always
- * printed, whatever the budget, so following the handles always reaches the end.
+ * Header, the rows that fit from `offset`, and how to go on, never above `maxTokens`. When not even
+ * one row fits, the header, the closing and then the rows switch to shorter forms that name what
+ * they leave out. When the shortest form is still too long the query fails with the budget it
+ * needs: printing no row would hand back a handle that never advances.
  */
-function renderPage(header: string[], rows: Row[], offset: number, handle: Handle, maxTokens: number): string {
+function renderPage(header: Header, rows: Row[], offset: number, handle: Handle, maxTokens: number): string {
 	if (!Number.isInteger(offset) || offset < 0 || offset >= rows.length) {
 		throw new RulesQueryError(`offset must be between 0 and ${rows.length - 1}`);
 	}
 	const summary = handle.view === "summary";
-	const closing = (end: number): string[] => {
-		const rest = rows.slice(end);
-		const resume = `resume=${encodeHandle({ ...handle, offset: rest.length > 0 ? end : 0 })}`;
+	const closing = (end: number, compact: boolean, level: number): string => {
+		const left = rows.length - end;
+		const resume = `resume=${encodeHandle({ ...handle, offset: left > 0 ? end : 0 })}`;
 		const range = `showing ${offset + 1}–${end} of ${rows.length}`;
-		const what = summary ? `(${tally(rest.map((r) => r.outcome ?? "uncovered"))})` : "line(s)";
-		return [
-			rest.length > 0
-				? `… ${rest.length} more ${what}; ${range}. Continue with ${resume}`
-				: `End of list; ${range}. Reopen with ${resume}`,
-			...(summary ? ["Expand one entry: same resume plus item=<number> view=cases|logs|code."] : []),
-		];
+		const what = summary ? `(${tally(rows.slice(end).map((r) => r.outcome ?? "uncovered"))})` : "line(s)";
+		const next =
+			left > 0
+				? `… ${left} more ${what}; ${range}. Continue with ${resume}`
+				: `End of list; ${range}. Reopen with ${resume}`;
+		if (!summary || level > 0) return next; // shorter rows name their own item and view
+		return compact
+			? `${next}\nExpand: item=<number> view=cases|logs|code.`
+			: `${next}\nExpand one entry: same resume plus item=<number> view=cases|logs|code.`;
 	};
-	const cost = (lines: string[]) => lines.reduce((sum, line) => sum + estimateTokens(line) + 1, 0);
-	// The longest closing is the first possible one (every other status is still pending).
-	const room = maxTokens - cost(header) - cost(closing(offset + 1)) - 4;
+	/** The page with as many rows as fit, or its one-row version when none does. */
+	const page = (compact: boolean, level: number): string => {
+		const head = (compact ? [header.short] : header.full).join("\n");
+		const lines: string[] = [];
+		const shown = new Set<string>();
+		let group: string | undefined;
+		let end = offset;
+		let length = head.length + 2;
+		for (; end < rows.length; end++) {
+			const row = rows[end] as Row;
+			const short = level > 0 ? row.short?.[level - 1] : undefined;
+			const next = [short ?? row.text];
+			if (row.group !== undefined && row.group !== group) next.unshift(row.group);
+			if (!short && row.once && !shown.has(row.once)) next.push(row.once);
+			length += next.join("\n").length + 1;
+			// `length` ends in a newline; one more and the closing complete the page.
+			const tokens = Math.ceil((length + 1 + closing(end + 1, compact, level).length) / 4);
+			if (tokens > maxTokens && end > offset) break;
+			lines.push(...next);
+			if (row.once) shown.add(row.once);
+			group = row.group;
+		}
+		return [head, "", ...lines, "", closing(end, compact, level)].join("\n");
+	};
 
-	const lines: string[] = [];
-	let used = 0;
-	let group: string | undefined;
-	const shown = new Set<string>();
-	let end = offset;
-	for (; end < rows.length; end++) {
-		const row = rows[end] as Row;
-		const next = row.group !== undefined && row.group !== group ? [row.group, row.text] : [row.text];
-		if (row.once && !shown.has(row.once)) next.push(row.once);
-		used += cost(next);
-		if (used > room && end > offset) break;
-		lines.push(...next);
-		if (row.once) shown.add(row.once);
-		group = row.group;
-	}
-	return [...header, "", ...lines, "", ...closing(end)].join("\n");
+	const levels = rows[offset]?.short?.length ?? 0;
+	let text = page(false, 0);
+	for (let level = 0; level <= levels && estimateTokens(text) > maxTokens; level++) text = page(true, level);
+	return withinBudget(text, maxTokens);
+}
+
+function withinBudget(text: string, maxTokens: number): string {
+	const needed = estimateTokens(text);
+	if (needed <= maxTokens) return text;
+	throw new RulesQueryError(`maxTokens=${maxTokens} is too small for this answer; retry with maxTokens=${needed}`);
 }
 
 function tally(outcomes: PairOutcome[]): string {
-	return PRIORITY.map((outcome) => ({ outcome, n: outcomes.filter((o) => o === outcome).length }))
-		.filter(({ n }) => n > 0)
-		.map(({ outcome, n }) => `${n} ${outcome}`)
+	const counts = new Map<PairOutcome, number>();
+	for (const outcome of outcomes) counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
+	return PRIORITY.filter((outcome) => counts.has(outcome))
+		.map((outcome) => `${counts.get(outcome)} ${outcome}`)
 		.join(", ");
 }
 

@@ -293,7 +293,7 @@ spec specs/rooms.yaml sha256:921d890d0525 · source git:c4135e663579 · evidence
 Bindings are static links, not evidence. Editing source makes 1 current observation(s) stale.
 
 1. [mismatch] rooms.turnover · rooms.reschedule — Minimum 15-minute room turnover
-   binding: bound to src/rooms.ts:Rooms.reschedule (method, lines 6-8)
+   static binding: bound to src/rooms.ts:Rooms.reschedule (method, lines 6-8)
    observations: 1 mismatch, 2 missing
    - 14 minutes between bookings is rejected: expected {"allowed":false,…
    …
@@ -305,7 +305,11 @@ Expand one entry: same resume plus item=<number> view=cases|logs|code.
   Ties go to unresolved bindings, then rule and operation ID. What does not fit is counted by outcome.
 - **Summaries only.** Full inputs and results (`view=cases`), recorded observations (`view=logs`)
   and the bound source (`view=code`) are separate requests. Each can be read to the end by
-  following its handles, whatever the budget.
+  following its handles.
+- **Budget.** `--max-tokens` (default `1500`) is a limit on the whole answer, handle included. When
+  one entry does not fit, the header and the entry switch to a short form that keeps the status, the
+  handle and a list of what was cut. If that is still too long, the query fails and names the budget
+  to retry with. Around 200 is usually enough. MCP adds its one-line footer on top.
 - **Resuming.** A handle holds the file paths, target, view, position and short digests of the spec,
   source, bindings and evidence. It works in a new process or another checkout of the same revision,
   provided the evidence file is there too. If any of those inputs changed it is refused, with the
