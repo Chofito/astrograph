@@ -7,6 +7,15 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 
 ---
 
+**2026-12-31 — Ambiguous calls are reported beside the graph, never inside it.**
+*Why:* `callers` answered "1 reference" while several more calls had no target only because two
+declarations shared the name, and an agent took the answer as complete. Adding them to the
+references or to `impact` would turn a guess into an edge, and for a common name (`pipe`) there
+are tens of thousands. So they are listed or counted apart, with the linker's own candidate rule,
+and a partial index on `refs(name)` for ambiguous rows keeps the lookup out of a full scan.
+*Revisit if:* receivers can be typed well enough that few calls stay ambiguous, or the counts for
+common names prove to be noise that agents ignore.
+
 **2026-12-31 — A number must equal the shortest decimal form of the float it is read as.**
 *Why:* specs and evidence are compared as 64-bit floats, so two different written numbers could
 become the same value and `pass`. Requiring the float to be mathematically exact would reject `0.1`.

@@ -14,6 +14,7 @@ import {
 	formatStatus,
 	formatTrace,
 	type Page,
+	possibleOffset,
 } from "./format";
 import { queryRules, TARGET_KINDS, type TargetKind, VIEWS, type View } from "./spec";
 
@@ -192,6 +193,7 @@ export const TOOLS: Tool[] = [
 						parent: graph.parent(lookup.symbol),
 						members: graph.members(lookup.symbol),
 						callers: graph.callers(lookup.symbol, 10_000).length,
+						possible: graph.possibleCallers(lookup.symbol).total,
 						callees: graph.callees(lookup.symbol, { limit: 10_000 }).length,
 						code: a.includeCode === true ? graph.code(lookup.symbol) : undefined,
 					},
@@ -209,9 +211,13 @@ export const TOOLS: Tool[] = [
 			maxTokens: budget(2000),
 		},
 		run: (graph, a) =>
-			withSymbol(graph, String(a.symbol), (lookup) =>
-				formatCallers(lookup, graph.callers(lookup.symbol, 5000), page(a, 50), num(a.maxTokens, 2000)),
-			),
+			withSymbol(graph, String(a.symbol), (lookup) => {
+				const references = graph.callers(lookup.symbol, 5000);
+				const window = page(a, 50);
+				const offset = possibleOffset(references.length, window);
+				const possible = graph.possibleCallers(lookup.symbol, offset, window.limit);
+				return formatCallers(lookup, references, possible, window, num(a.maxTokens, 2000));
+			}),
 	},
 	{
 		name: "callees",
@@ -248,7 +254,13 @@ export const TOOLS: Tool[] = [
 		},
 		run: (graph, a) =>
 			withSymbol(graph, String(a.symbol), (lookup) =>
-				formatImpact(lookup, graph.impact(lookup.symbol, num(a.depth, 2)), page(a, 100), num(a.maxTokens, 2500)),
+				formatImpact(
+					lookup,
+					graph.impact(lookup.symbol, num(a.depth, 2)),
+					graph.possibleCallers(lookup.symbol),
+					page(a, 100),
+					num(a.maxTokens, 2500),
+				),
 			),
 	},
 	{

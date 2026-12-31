@@ -23,10 +23,10 @@ a home or filesystem-root index. Run `astrograph init` in each checkout. Options
 | `context <task…>` | `--max-symbols`, `--no-include-code` | The symbols most related to a task, with callers, callees and source. |
 | `outline <path or symbol>` | | Signatures and line ranges in a file, directory (top-level) or class. No bodies. |
 | `search <query>` | `--kind`, `--lang`, `--limit`, `--offset` | Symbols whose name matches. |
-| `node <symbol>` | `--include-code` | One symbol: location, signature, members, reference counts. |
-| `callers <symbol>` | `--limit`, `--offset` | Code that calls, instantiates, extends, renders or (JS/TS) types with or reads the symbol, by file. |
+| `node <symbol>` | `--include-code` | One symbol: location, signature, members, reference counts, and how many ambiguous calls may target it. |
+| `callers <symbol>` | `--limit`, `--offset` | Code that calls, instantiates, extends, renders or (JS/TS) types with or reads the symbol, by file. Ambiguous calls that may target it are listed apart; `--offset` pages on into them. |
 | `callees <symbol>` | `--limit`, `--offset`, `--include-external` | What the symbol (or a class's members) calls. |
-| `impact <symbol>` | `--depth`, `--limit`, `--offset` | Everything that transitively depends on the symbol; entries reached only through `[inferred]` paths are tagged. |
+| `impact <symbol>` | `--depth`, `--limit`, `--offset` | Everything that transitively depends on the symbol; entries reached only through `[inferred]` paths are tagged. Ambiguous calls to the symbol's name are counted, not traversed. |
 | `affected <files...>` | `--depth`, `--limit`, `--offset` | Deduplicated dependents, candidate tests, shared setup and fallbacks for changed files. |
 | `trace <from> <to>` | `--max-depth` | The shortest call path between two symbols. |
 | `explore <terms…>` | `--max-files` | Source blocks for every matching symbol, grouped by file. |

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getMeta } from "./db";
 import type { TestFallbackKind, TestFallbackReason } from "./extract/types";
-import type { Resolution } from "./link";
+import { isNameCandidate, type Resolution } from "./link";
 
 export interface SymbolInfo {
 	id: number;
@@ -29,6 +29,15 @@ export interface Edge {
 	line: number;
 	kind: string;
 	resolution: Resolution;
+}
+
+/** Ambiguous references that may target a symbol or another one of its name. */
+export interface PossibleCallers {
+	total: number;
+	/** How many of them are calls; the rest instantiate, extend, render or name a type. */
+	calls: number;
+	/** The requested page, empty when only the counts were asked for. */
+	edges: Edge[];
 }
 
 export interface Lookup {
@@ -499,6 +508,40 @@ export class Graph {
 			)
 			.all(symbol.id, limit);
 		return rows.map(toEdge);
+	}
+
+	/**
+	 * References stored without a target because several symbols share the name, this one among
+	 * them. Never mixed into `callers` or `impact`: any of them may belong to another symbol.
+	 */
+	possibleCallers(symbol: SymbolInfo, offset = 0, limit = 0): PossibleCallers {
+		const isMember = symbol.parentId !== null;
+		// The linker matches names across languages, but PHP and JS cannot call each other.
+		const where = `r.resolution = 'ambiguous' AND r.name = ?1 AND (rf.lang = 'php') = ?2
+			AND r.receiver IS ${isMember ? "NOT NULL" : "NULL"}`;
+		const params = [symbol.name, symbol.lang === "php" ? 1 : 0];
+		const groups = this.db
+			.query<{ kind: string; n: number }, (string | number)[]>(
+				`SELECT r.kind, COUNT(*) AS n FROM refs r JOIN files rf ON rf.id = r.file_id WHERE ${where} GROUP BY r.kind`,
+			)
+			.all(...params)
+			.filter((g) => isNameCandidate(symbol.kind, isMember, isMember ? null : g.kind));
+		const total = groups.reduce((sum, g) => sum + g.n, 0);
+		const calls = groups.find((g) => g.kind === "call")?.n ?? 0;
+		if (limit === 0 || offset >= total) return { total, calls, edges: [] };
+		const rows = this.db
+			.query<EdgeRow, (string | number)[]>(
+				`SELECT r.kind AS edgeKind, r.line, r.name AS refName, r.resolution, rf.path AS refPath, ${SYMBOL_COLUMNS}
+				 FROM refs r
+				 JOIN files rf ON rf.id = r.file_id
+				 LEFT JOIN symbols s ON s.id = r.from_id
+				 LEFT JOIN files f ON f.id = s.file_id
+				 WHERE ${where} AND r.kind IN (${groups.map(() => "?").join(",")})
+				 ORDER BY rf.path, r.line, r.id
+				 LIMIT ? OFFSET ?`,
+			)
+			.all(...params, ...groups.map((g) => g.kind), limit, offset);
+		return { total, calls, edges: rows.map(toEdge) };
 	}
 
 	callees(symbol: SymbolInfo, opts: { limit?: number; includeExternal?: boolean } = {}): Edge[] {
