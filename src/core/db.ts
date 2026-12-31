@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 
 /** Bump when the schema, extraction or linking output changes; old indexes are rebuilt, never migrated. */
-export const SCHEMA_VERSION = "9";
+export const SCHEMA_VERSION = "10";
 
 const SCHEMA = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -53,6 +53,8 @@ CREATE TABLE refs (
 CREATE INDEX refs_target ON refs(target_id);
 CREATE INDEX refs_from ON refs(from_id);
 CREATE INDEX refs_file ON refs(file_id);
+-- Ambiguous references have no target; queries find the ones that may reach a symbol by name.
+CREATE INDEX refs_ambiguous ON refs(name) WHERE resolution = 'ambiguous';
 
 CREATE TABLE imports (
 	id INTEGER PRIMARY KEY,

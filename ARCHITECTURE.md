@@ -154,6 +154,12 @@ swapping `.js`→`.ts` and `index.*`), the nearest `tsconfig.json`/`jsconfig.jso
 `baseUrl` (following relative `extends`), and workspace packages found through `package.json`
 `name` fields. A miss means the import is external.
 
+An `ambiguous` reference stores a name and no target. `callers` lists, and `impact` and `node`
+count, those that may reach a symbol: same name, a candidate under the fallback that resolved them
+(a member for a reference with a receiver, a fitting top-level declaration for a bare one) and,
+unlike that fallback, the same language family (PHP or JS/TS). They never enter the reference
+list or a traversal.
+
 ## Rules of thumb
 
 - **No compiler.** Type information comes only from what is written in the file. That keeps

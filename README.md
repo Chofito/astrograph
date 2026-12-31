@@ -140,6 +140,11 @@ the name, a call that starts at a package import or a runtime global (`z.string(
 `external`, and anything else is `unresolved`. `astrograph status` shows how much of the project
 resolved.
 
+An `ambiguous` call has no target, so it is never counted as a reference or followed by `impact`.
+`callers` lists the ones that may target the symbol apart from its references, and `impact` and
+`node` say how many there are. These cover the symbol's own name: for calls that may target a
+method of a class, ask about that method.
+
 ## Specs (experimental)
 
 You can validate a rule and its boundary examples in an empty project before writing any source

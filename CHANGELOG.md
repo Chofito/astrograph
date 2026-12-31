@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `callers`, `impact` and `node` no longer leave ambiguous calls out without saying so
+  ([#88](https://github.com/Chofito/astrograph/issues/88)). When a call with an unknown receiver
+  may target the symbol or another with the same name, `callers` lists it apart with `path:line`
+  (`offset` pages on into that list), and `impact` and `node` give the count. They are never added
+  to the references or to the `impact` traversal. The index is rebuilt once after upgrading.
 - `impact` now tags entries reachable only through inferred paths with `[inferred]` and prints the
   explanatory note when a tag appears on the page ([#78](https://github.com/Chofito/astrograph/issues/78)).
 - `explore` now accounts for skipped symbols and preserves file headers when a source block

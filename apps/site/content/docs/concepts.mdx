@@ -34,6 +34,13 @@ annotation) or a `use` (the name is read as a value: passed as a callback, `X.op
 | `external` | The target is outside the project: a package, a PHP class that is not indexed, a runtime global or builtin. In JS/TS this includes call chains that start at one (`z.string().min()`) when no project method has the called name. |
 | `unresolved` | None of the above: usually a local callback, or a call on an untyped value whose method is not in the project. |
 
+An `ambiguous` reference has no target. `callers` lists the ones that may target the symbol you
+asked about apart from its references, and `impact` and `node` give their count; it may belong to
+another symbol with the same name, so it is never counted or traversed. The match is by name,
+within PHP or within JS/TS. A class's answer covers its own name, not its methods': ask about each
+method. `callees`, `trace`, `affected` and `context` leave them out, so an
+empty answer from those does not prove there is no such call.
+
 ## Where types come from
 
 There is no compiler. Types come from what the file says:

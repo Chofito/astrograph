@@ -12,6 +12,7 @@ export type {
 	FileInfo,
 	ImpactEntry,
 	Lookup,
+	PossibleCallers,
 	Status,
 	StrictSymbolResolution,
 	SymbolInfo,
