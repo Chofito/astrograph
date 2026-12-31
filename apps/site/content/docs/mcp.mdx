@@ -61,6 +61,7 @@ returns nothing relevant.
 ## Reading results
 
 References are `exact` unless tagged. `[inferred]` means the receiver's type was not known and
-the target was matched by a unique method name; `[external]` targets are in a library or the
-runtime. If a project has no `.astrograph/` index, tools say so and the agent should offer to run
-`astrograph init`.
+the target was matched by a unique method name; in `impact`, an entry is tagged `[inferred]` when
+no fully exact path reaches it within the requested depth. `[external]` targets are in a library or
+the runtime. If a project has no `.astrograph/` index, tools say so and the agent should offer to
+run `astrograph init`.

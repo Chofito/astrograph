@@ -63,6 +63,7 @@ export function splitPathQualifiedSymbol(ref: string): { path: string; symbol: s
 export interface ImpactEntry {
 	symbol: SymbolInfo;
 	depth: number;
+	resolution: Resolution;
 }
 
 export interface TraceStep {
@@ -531,29 +532,50 @@ export class Graph {
 
 	/** Everything that (transitively) references the symbol or one of its members. */
 	impact(symbol: SymbolInfo, depth = 2): ImpactEntry[] {
-		const seen = new Set<number>([symbol.id]);
-		let frontier = [symbol.id, ...this.memberIds(symbol.id)];
-		for (const id of frontier) seen.add(id);
-		const result: ImpactEntry[] = [];
-		for (let level = 1; level <= depth && frontier.length > 0; level++) {
-			const next: number[] = [];
-			for (const chunk of chunks(frontier, 500)) {
+		const seeds = [symbol.id, ...this.memberIds(symbol.id)];
+		const depthById = new Map<number, number>();
+		const resolutionById = new Map<number, Resolution>();
+		for (const id of seeds) {
+			depthById.set(id, 0);
+			resolutionById.set(id, "exact");
+		}
+		const orderedIds: number[] = [];
+		let frontier = new Map<number, Resolution>(seeds.map((id) => [id, "exact"]));
+
+		for (let level = 1; level <= depth && frontier.size > 0; level++) {
+			const next = new Map<number, Resolution>();
+			const frontierIds = [...frontier.keys()];
+			for (const chunk of chunks(frontierIds, 500)) {
 				const rows = this.db
-					.query<{ id: number }, number[]>(
-						`SELECT DISTINCT from_id AS id FROM refs
+					.query<{ fromId: number; targetId: number; resolution: Resolution }, number[]>(
+						`SELECT DISTINCT from_id AS fromId, target_id AS targetId, resolution FROM refs
 						 WHERE target_id IN (${chunk.map(() => "?").join(",")}) AND from_id IS NOT NULL`,
 					)
 					.all(...chunk);
-				for (const { id } of rows) {
-					if (seen.has(id)) continue;
-					seen.add(id);
-					next.push(id);
+				for (const { fromId, targetId, resolution } of rows) {
+					const targetRes = frontier.get(targetId);
+					if (!targetRes) continue;
+					const res = combineResolution(targetRes, resolution);
+					const best = resolutionById.get(fromId);
+					if (best === undefined) {
+						depthById.set(fromId, level);
+						resolutionById.set(fromId, res);
+						orderedIds.push(fromId);
+						next.set(fromId, res);
+					} else if (best !== "exact" && res === "exact") {
+						resolutionById.set(fromId, "exact");
+						next.set(fromId, "exact");
+					}
 				}
 			}
-			for (const s of this.byIds(next)) result.push({ symbol: s, depth: level });
 			frontier = next;
 		}
-		return result;
+
+		return this.byIds(orderedIds).map((s) => ({
+			symbol: s,
+			depth: depthById.get(s.id) as number,
+			resolution: resolutionById.get(s.id) as Resolution,
+		}));
 	}
 
 	/** Shortest reference path from one symbol to another (breadth-first). */
