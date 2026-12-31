@@ -92,3 +92,12 @@ spec file with `astrograph spec validate <file>` — no source files, index, or 
   a table of inputs and expected results. The examples are expectations, never reported as executed.
   The first line is a marker with the source rule IDs. The page is a copy of the spec, so it does not
   count as separate support for a rule.
+
+Three records stay separate, so none can vouch for another:
+
+- **The spec** says what should happen.
+- **Bindings** connect an operation to a symbol. They are static links.
+- **Evidence** is what a test harness observed for one rule, operation and case, at one revision of the
+  spec and of the source. It counts only while both revisions are current.
+
+See [Commands](/docs/commands) for `spec render`, `spec bindings`, `spec check`, `spec review` and `rules`.

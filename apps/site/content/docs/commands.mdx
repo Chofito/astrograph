@@ -56,15 +56,67 @@ from earlier output (`#123`).
 |---|---|
 | `astrograph spec validate <file>` | Validate a v1 YAML rule spec (JSON-compatible subset) and list planned cases with no implementation evidence. |
 | `astrograph spec render <file>` | Print the rules as Markdown. `--compare <markdown-file>` checks a saved copy instead. |
+| `astrograph spec bindings <file>` | Resolve operation-to-symbol bindings, or list the operations and rules mapped to a symbol. |
+| `astrograph spec check <file>` | Compare approved examples with observations recorded for the current spec and source revisions. |
+| `astrograph spec review <file>` | Compare a proposed change with an approved baseline, grouped by rule and operation. |
+
+None of them runs commands from a spec or edits project files.
+
+### validate
 
 `spec validate` requires no source files, `.astrograph/` index or network access, and never writes
 to disk. It exits `0` on a valid document and `1` with `file:line:col` diagnostics on stderr when
 YAML subset, JSON Schema, or semantic checks fail.
 
-`spec render` has the same requirements and prints to stdout: redirect it to save the page. The same
-rules always give the same bytes. With `--compare` it exits `0` when the file shows the current rules
-and `1` when it differs, naming each rule, case and column. CRLF line endings and final newlines are
-ignored. The file is never changed.
+### render
+
+| Option | |
+|---|---|
+| `--compare <markdown-file>` | Check a saved copy instead of printing the page. The file is never changed. |
+
+`spec render` has the same requirements as `validate` and prints to stdout: redirect it to save the page.
+The same rules always give the same bytes. With `--compare` it exits `0` when the file shows the current
+rules and `1` when it differs, naming each rule, case and column. CRLF line endings and final newlines
+are ignored.
+
+### bindings
+
+| Option | |
+|---|---|
+| `-b, --bindings <file>` | Separate YAML file that maps operation IDs to `path:qualifiedName`. Without it, every operation is listed as unbound and no index is needed. |
+| `-s, --symbol <ref>` | Reverse lookup from a symbol. |
+| `-p, --path <dir>` | Project directory. |
+
+Each operation is `bound`, `unbound`, `missing` or `ambiguous`. Those are results, so the command exits
+`0`. It exits `1` when a file is invalid. A binding is a static link and says nothing about behavior.
+
+### check
+
+| Option | |
+|---|---|
+| `-e, --evidence <file>` | Observations (JSON or YAML) written by your test harness. Without it, every case is missing. |
+| `-p, --path <dir>` | Project directory that identifies the source revision. Default: current directory. |
+| `--source-rev <rev>` | Use this source revision instead of computing it. |
+
+Exits `0` only when every case passes on the current revisions. `mismatch`, `stale`, `missing`,
+`skipped`, `setup-failed` and `error` exit `1`. Any uncommitted edit makes earlier observations stale.
+Keep the evidence file in `.astrograph/`, where it does not change the source revision.
+
+### review
+
+| Option | |
+|---|---|
+| `--base <ref>` or `--base-dir <dir>` | The approved baseline: a Git ref, read without switching branches, or a directory. |
+| `--base-spec <file>`, `--base-bindings <file>` | Baseline files, when their path differs from the proposed ones. |
+| `-b, --bindings <file>`, `-e, --evidence <file>` | Proposed bindings and observations. |
+| `--scope <path>` | File or directory where new unmapped entry points are reported. Repeatable. |
+| `--changed <file>` | Changed file, instead of detecting them. Repeatable. |
+| `--doc <file>` | Decision or document to point the reviewer to. Repeatable. |
+| `-p, --path <dir>`, `--source-rev <rev>`, `--depth <n>` | Proposed project, its revision and the impact depth (default 3). |
+| `--max-tokens <n>` | Approximate budget for the report. Default 3000. |
+
+The report is advice for a reviewer, so it exits `0` even when it finds contradictions. Use `spec check`
+as a gate. Changed or removed baseline expectations stay visible even when the proposed tests pass.
 
 ## Configuration
 
