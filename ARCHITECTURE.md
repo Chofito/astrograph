@@ -11,6 +11,10 @@ src/
   tools.ts            the tool catalog shared by CLI and MCP
   format.ts           plain-text rendering of query results, fitted to token budgets
   spec/               experimental rule specs, bindings, evidence & change review: strict YAML subset, JSON Schema, semantic checks, symbol bindings, observation checks, baseline-vs-proposed review
+  docs/               Markdown and MDX as citable blocks, read on demand; not used by a command yet
+    worktree.ts       which documents exist and what they contain now (tracked files only)
+    markdown.ts       lines → blocks with kind, line range and heading trail
+    citation.ts       the saved citation: digest of a span, write, read
   core/
     project.ts        find/open a project, sync on demand
     scan.ts           which files to index (git ls-files, excludes, size cap)
@@ -45,6 +49,26 @@ fit it is shortened, and if the shortest form does not fit either the query fail
 paths, target, view and offset, plus digests of the spec, source revision (with the index config),
 bindings and evidence, and a checksum. A mismatch refuses the handle. Because the answer names the
 revision it describes, the MCP server syncs before every `rules` call.
+
+## Documents
+
+`src/docs/` turns tracked Markdown and MDX into blocks that can be cited. No command or tool uses it
+yet, it is not part of indexing, and it writes nothing: each query reads the files again.
+
+- **Source** (`openWorkingTree`). `git ls-files --stage` gives the only paths that can be read. Default
+  excludes, `config.exclude` and `maxFileSize` apply as for code. Each read opens the file without
+  following a link, then checks that no folder on the way is one and that it is still the same file.
+  Whatever is not read has a reason: excluded, symbolic link, not in the working tree, too large, not
+  UTF-8 text. Outside git it is an error.
+- **Format** (`splitMarkdown`). One pass over the lines gives blocks of kind `frontmatter`, `heading`,
+  `paragraph`, `item`, `quote`, `code`, `table`, `html`, `rule`, `esm` or `jsx`. Every non-blank line
+  belongs to exactly one. Boundaries follow CommonMark and GFM. In MDX, imports, exports and JSX end at
+  the first blank line outside brackets, and text between tags is ordinary Markdown.
+- **Citation** (`cite`, `formatCitation`, `parseCitation`). Works on any span of lines, so it does not
+  depend on the splitter. [DECISIONS.md](DECISIONS.md) has the format and its reasons.
+
+The source returns a `Document` (kind and id, revision, lines). The format reads only its lines, so
+another source or format replaces one side.
 
 ## Pipeline
 

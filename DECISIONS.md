@@ -7,6 +7,69 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 
 ---
 
+**2026-12-31 — A citation is one plain string, found by the digest of the quoted span.**
+*Why:* people save citations in their own files, so this format cannot change later, while the
+splitter and the search engine can. It has seven fields separated by `:`
+
+```
+agcite1:file:DECISIONS.md:149-153:decisions:2442ec019317:t1.409.5eed8fe1d550c6d8bc757080ba85823e.8afd
+version source:id         lines   heading   revision     normalization.bytes.digest.check
+```
+
+- **The digest is what identifies the text.** It covers a span of lines, never "block 12", so new
+  splitting rules do not break it. The size in bytes lets a reader discard almost every other span
+  without hashing it. Lines and heading are hints. So is a path, because the digest also finds the
+  text in a renamed file.
+- **128 bits of SHA-256, in hex.** 64 would avoid accidents, but whoever writes a document could
+  prepare two texts with the same 64 bits on a laptop, have one approved and swap it. With 128 that
+  takes about 2^64 attempts. Hex costs 6 characters more than base32 and can be compared with
+  `sed -n 5,6p file | shasum -a 256`.
+- **Normalization `t1`:** UTF-8 without byte order mark, LF line endings, no spaces or tabs at the
+  end of a line, Unicode NFC, LF after the last line. Those change in a checkout or an editor without
+  anybody editing. Everything else counts, also indentation, which has meaning in code and YAML. A
+  paragraph wrapped again is therefore stale. That is a false alarm, never a wrong confirmation.
+- **The source is a kind and an id.** For `file` the id is the project-relative path. A PDF, a wiki
+  page or an issue adds a kind, with its own form of id, position and revision, and a normalization
+  with its own name (for a PDF it includes the extractor). Neither needs a new version.
+- **The revision of a file is the git blob id of the bytes that were read** (12 digits). It exists for
+  uncommitted and staged content, does not change when a branch is squashed or another file is
+  edited, and gives the old text back with `git cat-file` once git has stored it. If the revision
+  is the same, the line numbers are exact, which settles duplicates that were already there. Where git
+  converts line endings on checkout the id is not one git knows. The digest is not affected.
+  Untracked files are not read, so they have no citation.
+- **Refusals are not states.** An unknown version, kind or normalization is refused by name before
+  the rest is read, and never reported as stale or missing. Four check digits over revision and digest
+  tell a bad copy, frequent when a model repeats hex, from an edited document. They leave out the
+  path, so replacing a folder name across a repository keeps citations valid.
+- **It needs no quotes** in YAML, Markdown or a shell: only letters, digits and `-_.:/%`. Other
+  characters in a path are percent-encoded, also a `_` that Markdown would read as emphasis. The heading is
+  shortened, or left out, to stay within 120 characters. The rest takes about 80 plus the path, so
+  a path over 40 characters goes past 120.
+
+With that a later reader can tell `current` (one match where it was, or the same revision), `moved`
+(one match elsewhere), `ambiguous` (several), `stale` (none, the document exists) and `missing`
+(none, and no document). A test does it with nothing but the citation and the files.
+
+Rejected: a commit as revision (it does not contain uncommitted text, and squashing loses it); a URL
+or JSON (`?`, `&`, `#` and quotes need quoting); base64 (unreadable, and no shorter); the `~` of
+`rules` handles (strikethrough in Markdown, a pattern in some zsh setups); heading anchors as
+identity (they repeat and get renamed); collapsing all white space (it hides a changed indentation).
+*Revisit if:* a source has no stable text to digest, or saved citations are often stale only because
+a paragraph was wrapped again (then a `t2` beside `t1`).
+
+**2026-12-31 — Markdown is split by a small line reader, one block per list item.**
+*Why:* blocks need boundaries and headings, not a syntax tree. On the 1,415 tracked Markdown and MDX files
+of this repository and the five reference repositories, the reader gives the same blocks as the reference
+CommonMark, GFM and MDX parser, except for 8 files which that parser rejects and for consecutive link
+definitions, kept here as one block. (In MDX the comparison leaves out paragraphs and JSX, which that
+parser nests.) A dependency would add some 90 packages for that. Each top-level list
+item is a block because changelogs and decision lists grow by items, and a citation of the whole list
+would be stale after each addition. MDX is delimited by brackets and never evaluated.
+Files follow the excludes and the size limit of the code index. Outside git nothing is read: guessing
+which files are shared from one `.gitignore` could expose a private note.
+*Revisit if:* a second format needs a real parser anyway, or search needs whole lists (a citation
+can already cover several blocks).
+
 **2026-12-31 — Local document search reads files on demand and stores no text.**
 *Why:* on 60 questions over 7,444 blocks of public Markdown, plain word search found the answer in
 the first five results for 55% of them, vectors for 70%, and word search for 82% once the caller had
