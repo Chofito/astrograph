@@ -36,7 +36,7 @@ earlier output; use `#id` when a result lists several symbols with the same name
 - **Outline before reading.** `astrograph_outline` on a file gives every signature with its line
   range for a fraction of the file's tokens. Then read only the lines you need, or call
   `astrograph_node` with `includeCode` for one symbol.
-- Every tool takes `maxTokens`. Defaults are small; raise it only when the answer says it cut
+- Every tool except `trace` and `status` takes `maxTokens`. Defaults are small; raise it only when the answer says it cut
   something you need. Lists continue with `offset`.
 - `astrograph_rules` ends with `resume=ag1~…`. Copy it exactly: alone it continues the answer, even
   in a new session, and with `item` and `view` it expands one entry. Any edit invalidates it.

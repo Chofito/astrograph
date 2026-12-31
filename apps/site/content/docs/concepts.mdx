@@ -98,3 +98,12 @@ spec file with `astrograph spec validate <file>` — no source files, index, or 
 - **Semantic checks:** Rejects duplicate operation or rule IDs, duplicate example names within a
   rule, unknown or unlisted operations, and conflicting expectations for identical inputs (keeping
   numbers and strings distinct).
+
+Three records stay separate, so none can vouch for another:
+
+- **The spec** says what should happen.
+- **Bindings** connect an operation to a symbol. They are static links.
+- **Evidence** is what a test harness observed for one rule, operation and case, at one revision of the
+  spec and of the source. It counts only while both revisions are current.
+
+See [Commands](/docs/commands) for `spec bindings`, `spec check`, `spec review` and `rules`.
