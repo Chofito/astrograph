@@ -67,7 +67,7 @@ yet, it is not part of indexing, and it writes nothing: each query reads the fil
   Whatever is not read has a reason: excluded, symbolic link, not in the working tree, too large, not
   UTF-8 text. Outside git it is an error.
 - **Format** (`splitMarkdown`). Reads the lines from the top, looking ahead for where a fence,
-  comment or bracket closes (for brackets, up to a limit). It gives blocks of kind `frontmatter`, `heading`,
+  comment or bracket closes. Brackets that never do share one budget per document, so the time stays linear. It gives blocks of kind `frontmatter`, `heading`,
   `paragraph`, `item`, `quote`, `code`, `table`, `html`, `rule`, `esm` or `jsx`. Every non-blank line
   belongs to exactly one. Boundaries follow CommonMark and GFM. In MDX, imports, exports and JSX end at
   the first blank line outside brackets, and text between tags is ordinary Markdown.

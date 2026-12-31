@@ -59,12 +59,16 @@ export function spanDigest(lines: readonly string[], start: number, end: number)
 }
 
 /**
- * Four digits of the headings above a span, outermost first, in NFC and with single spaces. A signal
- * for the reader and not a proof: one change in 65,536 goes unnoticed.
+ * Four digits of the headings above a span, outermost first. Each one in NFC, with single spaces and
+ * none around it, and ended by LF, so that no other list of headings gives the same text. A signal for
+ * the reader and not a proof: one change in 65,536 goes unnoticed.
  */
 function trailDigest(trail: readonly string[]): string {
-	const headings = trail.map((heading) => heading.normalize("NFC").replace(/[ \t]+/g, " "));
-	return sha256(headings.join("\n")).slice(0, 4);
+	const headings = trail.map((heading) => {
+		const text = heading.normalize("NFC").replace(/[ \t\r\n]+/g, " ");
+		return `${text.replace(/^ | $/g, "")}\n`;
+	});
+	return sha256(headings.join("")).slice(0, 4);
 }
 
 /**

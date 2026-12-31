@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An invalid `.astrograph/config.json` that is a symbolic link is reported without quoting the file it
+  points to ([#47](https://github.com/Chofito/astrograph/issues/47)).
 - New `spec render <file>` prints the rules of a spec as Markdown: ID, title, reason, operations and a
   table with the input and expected result of each example. `--compare <markdown-file>` checks a saved
   copy without changing it, exits 1 when it differs and names the rule, case and column

@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { Project } from "../src/core";
+import { loadConfig, Project } from "../src/core";
 import { type Citation, cite, formatCitation, parseCitation, spanDigest } from "../src/docs/citation";
 import { type Document, isBlank, toLines } from "../src/docs/document";
 import { type Block, splitMarkdown } from "../src/docs/markdown";
@@ -243,15 +243,34 @@ describe("splitting", () => {
 			"paragraph 9-9",
 			"paragraph 11-11",
 		]);
-		// The search for a closing bracket goes past blank lines, but not for ever.
-		expect(outline(`{\n\n${"x".repeat(5000)}\n}`, "mdx")).toEqual(["jsx 1-4"]);
-		expect(outline(`{\n\n${"x".repeat(9000)}\n}`, "mdx")).toEqual(["jsx 1-1", "paragraph 3-4"]);
-		expect(outline(`{\n\n${"x\n".repeat(300)}}`, "mdx")).toEqual(["jsx 1-1", "paragraph 3-303"]);
+		// A comment hides what it holds, however long it is.
+		const long = `${"x".repeat(50_000)}\n\n`.repeat(30);
+		expect(outline(`{/* a\n\n${long}*/}\n\n# Yes`, "mdx")).toEqual(["jsx 1-63", "heading 65-65"]);
+		expect(outline("{ /* it's {\n\n# no\n\n*/ x && {\n\n}}\n\ntext", "mdx")).toEqual(["jsx 1-7", "paragraph 9-9"]);
+		expect(outline("{/* a\n\n# no\n\n", "mdx")).toEqual(["jsx 1-3"]);
 		// A bracket that never closes must not swallow the rest of the page.
 		expect(outline("export const a = {\n\n# Title\n\ntext", "mdx")).toEqual([
 			"esm 1-1",
 			"heading 3-3",
 			"paragraph 5-5",
+		]);
+	});
+
+	test("the search for closing brackets has one budget for the whole document", () => {
+		const line = "x".repeat(50_000);
+		// Brackets that close cost nothing, however far they are and however many.
+		expect(outline(`{\n\n${"x\n".repeat(300)}}\n\n`.repeat(2), "mdx")).toEqual(["jsx 1-303", "jsx 305-607"]);
+		expect(splitMarkdown(toLines(`{\n\n${line}\n}\n\n`.repeat(30)), "mdx").map((b) => b.kind)).toEqual(
+			Array.from({ length: 30 }, () => "jsx"),
+		);
+		// Those that do not close use it up. Then a block ends at its first blank line.
+		const far = `{\n\n${line}\n}`;
+		expect(outline(`{\n\n${far}`, "mdx")).toEqual(["jsx 1-1", "jsx 3-6"]);
+		expect(outline(`{\n\n${`${line}\n`.repeat(25)}\n${far}`, "mdx")).toEqual([
+			"jsx 1-1",
+			"paragraph 3-27",
+			"jsx 29-29",
+			"paragraph 31-32",
 		]);
 	});
 
@@ -357,12 +376,13 @@ describe("splitting", () => {
 		inputs.push(`${"{\n\n".repeat(20_000)}${"x".repeat(400_000)}`, `${"{\n\n".repeat(250)}${"x\n".repeat(200_000)}`);
 		inputs.push('<a b="\n\n'.repeat(n / 10));
 		inputs.push("{\n\n".repeat(170_000), `{${"y".repeat(36)}\n\n`.repeat(12_800));
+		inputs.push("{/*\n\n".repeat(80_000), "{/* a */\n\n".repeat(50_000));
 		for (const input of inputs) {
 			const started = performance.now();
 			const lines = toLines(input);
 			for (const format of ["markdown", "mdx"] as const) splitMarkdown(lines, format);
 			spanDigest(lines, 1, 1);
-			expect(performance.now() - started, JSON.stringify(input.slice(0, 20))).toBeLessThan(5000);
+			expect(performance.now() - started, JSON.stringify(input.slice(0, 20))).toBeLessThan(1000);
 		}
 	});
 });
@@ -470,6 +490,19 @@ describe("citation", () => {
 		expect(formatCitation(base)).toContain(`:L1:.${base.trail}:`);
 		expect(parseCitation(formatCitation(base))).toEqual(base);
 		expect(trail("Cafe\u0301 \trooms", "Agreed").trail).toBe(base.trail);
+		// Each heading counts, also an empty one, and only its text does.
+		for (const [one, other] of [
+			[[], [""]],
+			[[""], ["", ""]],
+			[["A\nB"], ["A", "B"]],
+			[["A", ""], ["A"]],
+			[["", "A"], ["A"]],
+		] as const) {
+			expect(trail(...one).trail).not.toBe(trail(...other).trail);
+		}
+		for (const same of [" Room   turnover ", "Room\tturnover", "Room\r\n turnover\n"]) {
+			expect(trail(same).trail).toBe(trail("Room turnover").trail);
+		}
 		const others = [
 			trail("Café rooms", "Rejected"),
 			trail("Bar", "Agreed"),
@@ -646,6 +679,22 @@ describe("a saved citation", () => {
 		expect(state(root, saved)).toBe("current");
 	});
 
+	test("an empty heading above the text, or a long MDX comment around it, changes the context", () => {
+		save("docs/plain.md", "Leave 15 minutes.\n");
+		save("docs/plain.mdx", "Leave 15 minutes.\n");
+		git(root, "add", "-A");
+		const [md, mdx] = ["docs/plain.md", "docs/plain.mdx"].map((path) =>
+			formatCitation(cite(read(root, path), { start: 1, end: 1, trail: [] })),
+		) as [string, string];
+		rmSync(join(root, "docs/plain.mdx"));
+		save("docs/plain.md", "#\n\nLeave 15 minutes.\n");
+		expect(state(root, md)).toBe("context changed docs/plain.md:3-3");
+		rmSync(join(root, "docs/plain.md"));
+		const filler = "Old.\n\n".repeat(150);
+		save("docs/plain.mdx", `{/*\n\n${filler}Leave 15 minutes.\n\n*/}\n`);
+		expect(state(root, mdx)).toBe("context changed docs/plain.mdx:303-303");
+	});
+
 	test("a duplicate that was already there is not ambiguous while the file is unchanged", () => {
 		save("docs/twice.md", "# A\n\nSame.\n\n# B\n\nSame.\n");
 		git(root, "add", "-A");
@@ -762,6 +811,22 @@ describe("files of the working tree", () => {
 		}
 		expect(message).toContain("is a symbolic link");
 		expect(message).not.toContain(secret);
+	});
+
+	test("an invalid linked config.json is refused without repeating its content", () => {
+		const project = repository({ "a.md": "# A\n" });
+		const elsewhere = tempDir();
+		write(elsewhere, { token: secret });
+		mkdirSync(join(project, ".astrograph"));
+		const config = join(project, ".astrograph/config.json");
+		symlinkSync(join(elsewhere, "token"), config);
+		expect(() => loadConfig(project)).toThrow(new Error(`invalid ${config}: it is not valid JSON`));
+		write(elsewhere, { token: '{"exclude": ["a.md"]}' });
+		expect((openWorkingTree(project).read("a.md") as Refusal).refused).toBe("excluded");
+		// In a file of the project, the parser's message helps to find the mistake.
+		rmSync(config);
+		writeFileSync(config, "{ oops }");
+		expect(() => loadConfig(project)).toThrow(/oops|Expected/);
 	});
 
 	test("a git hook of another repository does not change which files are read", () => {

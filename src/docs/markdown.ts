@@ -55,9 +55,12 @@ const HTML_TAG =
 	/^<(?:\/[a-z][a-z0-9-]*[ \t]*|[a-z][a-z0-9-]*(?:[ \t]+[a-z_:][\w.:-]*(?:[ \t]*=[ \t]*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*[ \t]*\/?)>[ \t]*$/i;
 const JSX = /^(?:<[A-Za-z_$/>]|\{)/;
 const ESM = /^(?:import|export)(?=[ \t{*]|$)/;
-/** How far past the first blank line to look for a closing bracket. Both limits keep hostile files fast. */
-const MAX_BRACKET_LINES = 200;
-const MAX_BRACKET_CHARS = 8_000;
+const JSX_COMMENT = /^\{[ \t]*\/\*/;
+/**
+ * Characters that a document may spend on brackets that do not close. Without a limit, many of them
+ * would each read the file to its end.
+ */
+const BRACKET_BUDGET = 1_000_000;
 
 /**
  * Splits a document into blocks by reading lines, without building a tree. Block boundaries follow
@@ -68,11 +71,12 @@ const MAX_BRACKET_CHARS = 8_000;
  */
 export function splitMarkdown(lines: readonly string[], format: Document["format"]): Block[] {
 	const mdx = format === "mdx";
+	const budget = { left: BRACKET_BUDGET };
 	const blocks: Block[] = [];
 	let headings: { level: number; text: string }[] = [];
 	for (let i = 0; i < lines.length; i++) {
 		if (isBlank(lines[i] as string)) continue;
-		const { kind, end, heading } = (i === 0 && frontmatter(lines)) || partAt(lines, i, mdx);
+		const { kind, end, heading } = (i === 0 && frontmatter(lines)) || partAt(lines, i, mdx, budget);
 		if (heading) headings = [...headings.filter((h) => h.level < heading.level), heading];
 		blocks.push({ kind, start: i + 1, end: end + 1, trail: headings.map((h) => h.text) });
 		i = end;
@@ -91,7 +95,7 @@ function frontmatter(lines: readonly string[]): Part | undefined {
 	return end > 0 && lines.slice(1, end).every(isYaml) ? { kind: "frontmatter", end } : undefined;
 }
 
-function partAt(lines: readonly string[], start: number, mdx: boolean): Part {
+function partAt(lines: readonly string[], start: number, mdx: boolean, budget: { left: number }): Part {
 	const line = lines[start] as string;
 	const indent = indentOf(line);
 	const text = dropIndent(line);
@@ -109,10 +113,10 @@ function partAt(lines: readonly string[], start: number, mdx: boolean): Part {
 	if (text.startsWith(">")) return { kind: "quote", end: quoteEnd(lines, start, mdx) };
 	const marker = ITEM.exec(text)?.[0].length;
 	if (marker) return { kind: "item", end: itemEnd(lines, start, indent + marker, text.slice(marker), mdx) };
-	if (mdx && ESM.test(line)) return { kind: "esm", end: bracketsEnd(lines, start, false) };
+	if (mdx && ESM.test(line)) return { kind: "esm", end: bracketsEnd(lines, start, false, budget) };
 	const html = htmlEnd(lines, start, text, mdx);
 	if (html !== undefined) return { kind: "html", end: html };
-	if (mdx && JSX.test(text)) return { kind: "jsx", end: bracketsEnd(lines, start, true) };
+	if (mdx && JSX.test(text)) return { kind: "jsx", end: bracketsEnd(lines, start, true, budget) };
 	if (isTable(lines, start, mdx)) return { kind: "table", end: tableEnd(lines, start, mdx) };
 	return paragraph(lines, start, mdx);
 }
@@ -263,21 +267,32 @@ function htmlEnd(lines: readonly string[], start: number, text: string, mdx: boo
 
 /**
  * The end of an import, export or JSX: a blank line outside every bracket. After JSX, a heading or
- * a fence is Markdown again without a blank line. A bracket that does not close is ignored.
+ * a fence is Markdown again without a blank line. A bracket that does not close is ignored, but a
+ * comment that does not close hides the rest, as in HTML.
  */
-function bracketsEnd(lines: readonly string[], start: number, jsx: boolean): number {
+function bracketsEnd(lines: readonly string[], start: number, jsx: boolean, budget: { left: number }): number {
 	const isOpen = bracketTracker(jsx);
+	const comment = jsx && JSX_COMMENT.test(dropIndent(lines[start] as string));
+	const commentEnd = comment ? findFrom(lines, start, (line) => line.includes("*/")) : start;
+	if (commentEnd < 0) return lastText(lines, lines.length - 1);
 	let fallback: number | undefined;
-	let chars = 0;
+	let spent = 0;
 	for (let i = start; i < lines.length; i++) {
 		const line = lines[i] as string;
-		chars += line.length;
 		// Up to `fallback` the lines belong to this block. Past it, another block may read them again.
-		if (fallback !== undefined && (i - start > MAX_BRACKET_LINES || chars > MAX_BRACKET_CHARS)) break;
+		if (fallback !== undefined) {
+			if (line.length >= budget.left) break;
+			budget.left -= line.length + 1;
+			spent += line.length + 1;
+		}
 		const open = isOpen(line);
+		if (i < commentEnd) continue;
 		const text = dropIndent(lines[i + 1] ?? "");
 		if (text !== "" && !(jsx && (HEADING.test(text) || openFence(text)))) continue;
-		if (!open) return i;
+		if (!open) {
+			budget.left += spent;
+			return i;
+		}
 		fallback ??= i;
 	}
 	return fallback ?? start;

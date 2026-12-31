@@ -12,7 +12,7 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 splitter and the search engine can. Its parts are separated by `:`
 
 ```
-agcite1:file:DECISIONS.md:L149-153:decisions.cfa6:2442ec019317:t1.409.5eed8fe1d550c6d8bc757080ba85823e.49c5
+agcite1:file:DECISIONS.md:L149-153:decisions.ef99:2442ec019317:t1.409.5eed8fe1d550c6d8bc757080ba85823e.054f
 version source:id         lines    heading.trail  revision     normalization.bytes.digest.check
 ```
 
@@ -31,9 +31,10 @@ version source:id         lines    heading.trail  revision     normalization.byt
   count. Everything else does, also indentation, which has meaning in code and YAML. A paragraph
   wrapped again is therefore stale: a false alarm, never a wrong confirmation.
 - **The trail is a digest of all the headings above the span** (4 hex digits, always present), from the
-  outermost to the innermost, in NFC, with single spaces, joined by LF. The readable heading before it
-  is only the innermost, and is empty for long paths and other scripts, so it cannot show that `Agreed`
-  became `Rejected`. It is a signal: one change in 65,536 goes unnoticed, and an author can
+  outermost to the innermost. Each one is in NFC, with every run of spaces, tabs and line breaks as one
+  space and none around it, and ends with LF. So an empty heading counts, and two headings never give
+  the same text as one. The readable heading before it is only the innermost, and is empty for long
+  paths and other scripts, so it cannot show that `Agreed` became `Rejected`. It is a signal: one change in 65,536 goes unnoticed, and an author can
   look for one. Another trail means "context changed", never stale.
 - **The source is a kind and an id.** For `file` the id is the project-relative path. A PDF, a wiki
   page or an issue adds a kind, with its own form of id, position and revision, and a normalization
@@ -62,7 +63,8 @@ not depend on that, or every edit nearby would make a citation stale. So a reade
 too: the span still starts and ends where blocks do, and the trail is the same. If not, the answer is
 "text unchanged, context changed", never `current`. Both depend on the splitter, so a change of its rules
 can raise a false alarm. They still do not see a new sentence in the next paragraph ("this no longer
-applies"), a status in front matter, a tag around it with blank lines between, or another document that
+applies"), a status in front matter, a tag around it with blank lines between, a JSX tag directly above
+its heading, a link definition (`[gap]: …`) changed elsewhere in the file, or another document that
 overrides it. A different revision only says that something in the file changed.
 
 With that a later reader can tell `current` (one match where it was, in the same context, or the same
@@ -79,7 +81,7 @@ a digest of the whole section (stale after any edit in it).
 a paragraph was wrapped again (then a `t2` beside `t1`).
 
 **2026-12-31 — Markdown is split by a small line reader, one block per list item.**
-*Why:* blocks need boundaries and headings, not a syntax tree. On the 1,415 tracked Markdown and MDX files
+*Why:* blocks need boundaries and headings, not a syntax tree. On the 1,416 tracked Markdown and MDX files
 of this repository and the five reference repositories, the reader gives the same blocks as the reference
 CommonMark, GFM and MDX parser, except for 8 files which that parser rejects and for consecutive link
 definitions, kept here as one block. (In MDX the comparison leaves out paragraphs and JSX, which that
