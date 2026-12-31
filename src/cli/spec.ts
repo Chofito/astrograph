@@ -170,7 +170,10 @@ function runSpecValidate(args: string[], ctx: CliContext): CliRunResult {
 }
 
 function runSpecRender(args: string[], ctx: CliContext): CliRunResult {
-	const parsed = parseCommandArgs(args, { help: { type: "boolean", short: "h" }, compare: { type: "string" } });
+	const parsed = parseCommandArgs(args, {
+		help: { type: "boolean", short: "h" },
+		compare: { type: "string", multiple: true },
+	});
 	if (booleanValue(parsed.values, "help")) return ok(RENDER_USAGE);
 
 	if (parsed.positionals.length === 0) {
@@ -180,6 +183,9 @@ function runSpecRender(args: string[], ctx: CliContext): CliRunResult {
 		throw new CliError(`unexpected argument "${parsed.positionals[1]}"\n\n${RENDER_USAGE}`);
 	}
 
+	const [documentInput, ...otherDocuments] = stringListValue(parsed.values, "compare");
+	if (otherDocuments.length > 0) throw new CliError("--compare takes one file; run the command once for each");
+
 	const specInput = parsed.positionals[0] as string;
 	const result = validateSpecFile(resolve(ctx.cwd, specInput), specInput);
 	if (!result.ok) {
@@ -187,16 +193,17 @@ function runSpecRender(args: string[], ctx: CliContext): CliRunResult {
 	}
 
 	const rendered = renderRules(result.document);
-	const documentInput = stringValue(parsed.values, "compare");
 	if (documentInput === undefined) return ok(rendered);
 
-	const documentPath = resolve(ctx.cwd, documentInput);
-	const stats = statSync(documentPath, { throwIfNoEntry: false });
-	if (!stats?.isFile()) {
-		const message = `cannot read ${documentInput}: ${stats ? "not a regular file" : "no such file"}`;
-		return { exitCode: 1, stdout: "", stderr: `${style.error("error:")} ${message}\n` };
+	let supplied: string;
+	try {
+		const documentPath = resolve(ctx.cwd, documentInput);
+		if (!statSync(documentPath).isFile()) throw new Error("not a regular file");
+		supplied = readFileSync(documentPath, "utf8");
+	} catch (error) {
+		throw new CliError(`cannot read ${documentInput}: ${error instanceof Error ? error.message : String(error)}`);
 	}
-	const differences = compareRules(rendered, readFileSync(documentPath, "utf8"));
+	const differences = compareRules(rendered, supplied);
 	return {
 		exitCode: differences.length === 0 ? 0 : 1,
 		stdout: `${formatViewDifferences(differences, documentInput, specInput)}\n`,

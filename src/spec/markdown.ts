@@ -1,11 +1,20 @@
 import type { JsonValue, SpecDocument, SpecOperation, SpecRule } from "./types";
 import { canonicalJson } from "./validate";
 
-const TABLE_HEAD = ["| Case | Operation | Input | Expected |", "| --- | --- | --- | --- |"];
 const COLUMNS = ["Case", "Operation", "Input", "Expected"];
+const TABLE_HEAD = [`| ${COLUMNS.join(" | ")} |`, `| ${COLUMNS.map(() => "---").join(" | ")} |`];
 
-/** Control, format, private and unpaired surrogate code points, and every space but U+0020. */
-const INVISIBLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}]|[^\P{Z} ]/gu;
+/**
+ * Characters that hide or reorder text and that prose does not need: controls, line and paragraph
+ * separators, bidirectional controls, zero-width spaces, tags, private use and unpaired surrogates.
+ */
+const HIDDEN = /[\p{Cc}\p{Cs}\p{Co}\p{Zl}\p{Zp}\p{Bidi_Control}\u200b\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]/gv;
+
+/** Invisible characters that writing needs, such as joiners and no-break spaces. */
+const INVISIBLE = /[[\p{Zs}\p{Default_Ignorable_Code_Point}]--[ \p{Variation_Selector}]]/gv;
+
+/** What GitHub turns into math, mentions, mail addresses, links and emoji, even after a backslash. */
+const GITHUB_SYNTAX = /[$@]|:(?=\/\/|[\w+-]+:)|(?<=www)\./gi;
 
 /** What would start a list, heading, quote, underline or table delimiter at the beginning of a line. */
 const BLOCK_START = /^(\d+(?=[.)](?:\s|$))|(?=[->=:+]|#+(?:\s|$)))/;
@@ -35,8 +44,8 @@ function ruleLines(rule: SpecRule, operations: Map<string, SpecOperation>): stri
 		"",
 		`## ${rule.id}`,
 		"",
-		// Not `**`: a bare URL at the end of the title would take the closing asterisks into its link.
-		`<b>${inline(rule.title.trim())}</b>`,
+		// Not `**`, which marks bold or not depending on the characters next to it.
+		`<b>${inline(trimLayout(rule.title))}</b>`,
 		"",
 		"### Reason",
 		"",
@@ -46,8 +55,8 @@ function ruleLines(rule: SpecRule, operations: Map<string, SpecOperation>): stri
 		"",
 		...rule.operations.map((id) => {
 			const op = operations.get(id);
-			const description = op?.description ? ` — ${inline(op.description.trim())}` : "";
-			return `- \`${id}\`: ${inline(op?.title.trim() ?? "")}${description}`;
+			const description = op?.description ? ` — ${inline(trimLayout(op.description))}` : "";
+			return `- \`${id}\`: ${inline(trimLayout(op?.title ?? ""))}${description}`;
 		}),
 		"",
 		"### Examples",
@@ -62,49 +71,57 @@ function ruleLines(rule: SpecRule, operations: Map<string, SpecOperation>): stri
 	];
 }
 
+/** Drops the spaces and line breaks around a text, which come from its layout in YAML, and nothing else. */
+function trimLayout(text: string): string {
+	return text.replace(/^[ \n]+|[ \n]+$/g, "");
+}
+
 /** Text that Markdown shows as it was written, on one line. */
 function inline(text: string): string {
-	return text
-		.split(/\r\n|\r|\n/)
-		.map(escapeText)
-		.join("<br>");
+	return text.split("\n").map(escapeText).join("<br>");
 }
 
 /** Prose keeps its lines and paragraphs. Indentation is dropped: four spaces would make a code block. */
 function paragraphs(text: string): string[] {
 	const lines: string[] = [];
-	for (const raw of text.trim().split(/\r\n|\r|\n/)) {
-		const line = escapeText(raw.trim());
+	for (const raw of trimLayout(text).split("\n")) {
+		const line = escapeText(trimLayout(raw));
 		const previous = lines.at(-1);
 		if (line === "" && previous === "") continue;
 		// A list item written in plain text stays on its own line.
-		if (BLOCK_START.test(line) && previous) lines[lines.length - 1] = `${previous}\\`;
+		const startsBlock = BLOCK_START.test(line) || line.startsWith("\\* ");
+		if (startsBlock && previous) lines[lines.length - 1] = `${previous}\\`;
 		lines.push(line.replace(BLOCK_START, "$1\\"));
 	}
 	return lines;
 }
 
 function escapeText(text: string): string {
-	return (
-		text
-			.replace(/[\\`*~[|]/g, "\\$&")
-			.replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, "\\_")
-			.replace(/&(?=#?\w+;)/g, "&amp;")
-			.replace(/</g, "&lt;")
-			.replace(INVISIBLE, (char) => `&#x${char.codePointAt(0)?.toString(16)};`)
-			// GitHub links a bare URL from its raw text, escapes included, unless the link is found later.
-			.replace(/(:\/\/|(?<=\bwww)\.)(?=\S*[\\&])/gi, "\\$1")
-	);
+	return text
+		.replace(/[\\`*~[|]/g, "\\$&")
+		.replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, "\\_")
+		.replace(/&(?=#?\w+;)/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(GITHUB_SYNTAX, "<span>$&</span>")
+		.replace(HIDDEN, (char) => `<code>U+${codePoint(char).toUpperCase().padStart(4, "0")}</code>`)
+		.replace(INVISIBLE, (char) => `&#x${codePoint(char)};`);
+}
+
+function codePoint(char: string): string {
+	return (char.codePointAt(0) ?? 0).toString(16);
+}
+
+/** Writes hidden and invisible characters as JSON does. */
+function unicodeEscapes(text: string): string {
+	const escaped = (char: string) =>
+		Array.from({ length: char.length }, (_, i) => `\\u${char.charCodeAt(i).toString(16).padStart(4, "0")}`).join("");
+	return text.replace(HIDDEN, escaped).replace(INVISIBLE, escaped);
 }
 
 /** A value as JSON in a code span. Every replacement below is another spelling of the same JSON. */
 function code(value: JsonValue): string {
-	const json = JSON.stringify(JSON.parse(canonicalJson(value)), null, 1)
-		.replace(/\n\s*/g, " ")
-		.replace(INVISIBLE, (char) =>
-			Array.from({ length: char.length }, (_, i) => `\\u${char.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""),
-		)
-		.replace(/<!--/g, "\\u003c!--");
+	const indented = JSON.stringify(JSON.parse(canonicalJson(value)), null, 1);
+	const json = unicodeEscapes(indented.replace(/\n\s*/g, " ")).replace(/<!--/g, "\\u003c!--");
 	const longestRun = (json.match(/`+/g) ?? []).reduce((longest, run) => Math.max(longest, run.length), 0);
 	const fence = "`".repeat(longestRun + 1);
 	// A table splits cells before it reads code spans, and takes this backslash away.
@@ -250,5 +267,5 @@ function excerpt(text: string, at = 0): string {
 	const end = start + 160;
 	const shown = `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
 	// The document may hold anything, and this goes to a terminal.
-	return shown.replace(INVISIBLE, (char) => `&#x${char.codePointAt(0)?.toString(16)};`);
+	return unicodeEscapes(shown);
 }

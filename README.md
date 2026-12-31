@@ -255,8 +255,9 @@ astrograph spec render specs/rooms.yaml --compare docs/rooms.md     # read-only;
   every operation of the rule. The examples are expectations: nothing is executed, and the page says so.
 - The output depends only on the content of the spec. Paths, dates, YAML style and key order never
   change it, so a changed expectation is a one-row diff.
-- Text from the spec is shown as plain text, not as Markdown. Values are JSON, with invisible
-  characters written as `\u` escapes.
+- Text from the spec is shown as plain text: Markdown, links, addresses, `$math$` and `:emoji:` in it
+  stay as written. Characters that hide or reorder text, such as a right-to-left override, appear as
+  `U+202E` in a code span. Values are JSON, with invisible characters written as `\u` escapes.
 - The first line is a marker with the source rule IDs. It says where the page came from, not that it
   is current: only `--compare` checks that.
 - `--compare` names each rule, case and column that differs, such as

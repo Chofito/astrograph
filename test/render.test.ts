@@ -1,9 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runSpec } from "../src/cli/spec";
-import { type JsonValue, renderRules, type SpecDocument, validateSpecFile } from "../src/spec";
+import { compareRules, type JsonValue, renderRules, type SpecDocument, validateSpecFile } from "../src/spec";
 
 const FIXTURES = resolve(import.meta.dir, "fixtures/spec");
 const SPEC = readFileSync(join(FIXTURES, "rooms-render.yaml"), "utf8");
@@ -31,6 +31,13 @@ async function render(dir: string, ...args: string[]) {
 	const res = await runSpec(["render", ...args], { cwd: dir });
 	expect(contents(dir)).toEqual(before);
 	return { ...res, stdout: Bun.stripANSI(res.stdout), stderr: Bun.stripANSI(res.stderr) };
+}
+
+/** The real command, for errors that the entry point prints. */
+function cli(dir: string, ...args: string[]) {
+	const bin = resolve(import.meta.dir, "../src/bin.ts");
+	const run = Bun.spawnSync([process.execPath, bin, "spec", "render", ...args], { cwd: dir });
+	return { exitCode: run.exitCode, stdout: run.stdout.toString(), stderr: Bun.stripANSI(run.stderr.toString()) };
 }
 
 async function compare(supplied: string, spec = SPEC) {
@@ -140,7 +147,12 @@ function decode(html: string): string {
 
 /** What a reader sees: Bun's GitHub-flavored parser is independent of the renderer. */
 function read(markdown: string) {
-	const html = Bun.markdown.html(markdown, { tables: true, strikethrough: true, tasklists: true, autolinks: true });
+	const html = Bun.markdown.html(markdown, {
+		tables: true,
+		strikethrough: true,
+		tasklists: true,
+		autolinks: true,
+	});
 	const all = (pattern: RegExp) => [...html.matchAll(pattern)].map((m) => m[1] as string);
 	return {
 		html,
@@ -175,6 +187,9 @@ const HOSTILE = [
 	"https://example.test/~user/a_b*c*?x=1&y=2 www.example.test/~user",
 	"Räume 会議室 👩‍💻 مرحبا",
 	"quotes \"double\" and 'single'",
+	"ends with https://example.test/",
+	"_www.example.test_ www. HTTPS://example.test ftp://example.test someone@example.test @someone",
+	"$x$ and $$y$$ and $`z`$, from $5 to $6",
 ];
 
 const HOSTILE_LINES = [
@@ -197,7 +212,7 @@ describe("spec render — data cannot change the document", () => {
 				doc(text, [{ name: text, input: text, expected: { [text]: [text, { nested: text }] } }, { name: "second" }]),
 			);
 			const page = read(markdown);
-			const shown = text.replace(/\r\n?/g, "\n");
+			const shown = text.replace(/\r/g, "U+000D");
 
 			expect(page.headings).toEqual(HEADINGS);
 			expect(page.title).toBe(shown);
@@ -208,7 +223,7 @@ describe("spec render — data cannot change the document", () => {
 			expect(JSON.parse(page.rows[0]?.[2] ?? "")).toEqual(text);
 			expect(JSON.parse(page.rows[0]?.[3] ?? "")).toEqual({ [text]: [text, { nested: text }] });
 			expect(page.rows[1]).toEqual(["second", "all", "1", "1"]);
-			expect(page.html).not.toMatch(/<(?:em|strong|del|img|script|div|hr|blockquote|pre|input|ol)\b/);
+			expect(page.html).not.toMatch(/<(?:a|em|strong|del|img|script|div|hr|blockquote|pre|input|ol)\b/);
 
 			// Even a plain text search finds only the comments of the renderer.
 			expect(markdown.match(/<!--/g)?.length).toBe(2);
@@ -227,16 +242,130 @@ describe("spec render — data cannot change the document", () => {
 		expect(page.html).toContain("<p>first\nindented</p>\n<p>not code</p>");
 	});
 
-	test("writes invisible and control characters as visible escapes", () => {
-		const text = "a\u202eb\u200bc\u0000d\u001b[31me\u00a0f\u2028g\u0085h\u{e0041}i\ud800j\tk";
-		const markdown = renderRules(doc(text, [{ name: text, input: text }]));
-		expect(markdown).not.toMatch(/[^\P{C}\n]|[^\P{Z} ]/u);
-		expect(markdown).toContain("a&#x202e;b&#x200b;c");
-		expect(markdown).toContain(
-			"a\\u202eb\\u200bc\\u0000d\\u001b[31me\\u00a0f\\u2028g\\u0085h\\udb40\\udc41i\\ud800j\\tk",
+	// Bun's parser has none of these. GitHub's keeps the text plain only in this form: it reads math,
+	// addresses and emoji after Markdown is parsed, when a backslash or a reference is already gone.
+	test("splits what GitHub would turn into math, links, mentions or emoji", () => {
+		const text = "$x$ a@b.test https://e.test _www.e.test :warning: at 9:30";
+		expect(read(renderRules(doc(text, [{ name: "x" }]))).html).toContain(
+			"<p><span>$</span>x<span>$</span> a<span>@</span>b.test https<span>:</span>//e.test _www<span>.</span>e.test <span>:</span>warning: at 9:30</p>",
 		);
-		expect(JSON.parse(read(markdown).rows[0]?.[2] ?? "")).toBe(text);
-		expect(Buffer.from(markdown, "utf8").toString("utf8")).toBe(markdown);
+	});
+
+	test("starts every list item of a reason on its own line", () => {
+		const page = read(renderRules(doc("Agreed:\n* one\n- two\n3. three\n*four* wraps", [{ name: "x" }])));
+		expect(page.html.replace(/<br\s*\/?>/g, "<br>")).toContain(
+			"<p>Agreed:<br>\n* one<br>\n- two<br>\n3. three\n*four* wraps</p>",
+		);
+	});
+
+	const HIDDEN: [string, string][] = [
+		["\0", "U+0000"],
+		["\t", "U+0009"],
+		["\r", "U+000D"],
+		["\u001b", "U+001B"],
+		["\u007f", "U+007F"],
+		["\u0085", "U+0085"],
+		["\u061c", "U+061C"],
+		["\u200b", "U+200B"],
+		["\u200e", "U+200E"],
+		["\u2028", "U+2028"],
+		["\u202e", "U+202E"],
+		["\u2066", "U+2066"],
+		["\ufeff", "U+FEFF"],
+		["\ue000", "U+E000"],
+		["\ud800", "U+D800"],
+		["\u{e0041}", "U+E0041"],
+	];
+	for (const [char, label] of HIDDEN) {
+		test(`shows ${label} on the rendered page, inside and at the edges`, () => {
+			const text = `${char}a${char}b${char}`;
+			const { html, rows } = read(renderRules(doc(text, [{ name: text, input: text }])));
+			const shown = `<code>${label}</code>a<code>${label}</code>b<code>${label}</code>`;
+			expect(html).toContain(`<p><b>${shown}</b></p>`);
+			expect(html).toContain(`<p>${shown}</p>`);
+			expect(html).toContain(`<td>${shown}</td>`);
+			expect(html).toContain(`: ${shown} — ${shown}</li>`);
+			expect(html).not.toContain(char);
+			expect(html).not.toContain("\ufffd");
+			expect(JSON.parse(rows[0]?.[2] ?? "")).toBe(text);
+
+			// The same characters typed in the spec are plain text, not a code span.
+			for (const typed of [label, `\`${label}\``, `<code>${label}</code>`]) {
+				expect(read(renderRules(doc(typed, [{ name: "x" }]))).html).not.toContain(`<code>${label}`);
+			}
+		});
+	}
+
+	test("keeps the invisible characters that writing needs", () => {
+		const texts = [
+			"👩\u200d👩\u200d👧 family",
+			"می\u200cخواهم",
+			"❤\ufe0f and ☎\ufe0e",
+			"10\u202f000\u00a0€\u00a0: oui",
+			"会議\u3000室",
+			"Donau\u00adschiff",
+			"\u00a0edge\u00a0",
+		];
+		for (const text of texts) {
+			const markdown = renderRules(doc(text, [{ name: text, input: text }]));
+			const page = read(markdown);
+			expect(page.title).toBe(text);
+			expect(page.html).toContain(`<p>${text}</p>`);
+			expect(page.rows[0]?.[0]).toBe(text);
+			expect(JSON.parse(page.rows[0]?.[2] ?? "")).toBe(text);
+			expect(page.html).not.toContain("<code>U+");
+			// The source shows them, except variation selectors, which come with common emoji.
+			expect(markdown).not.toMatch(/\u200c|\u200d|\u00a0|\u3000|\u00ad|\u202f/);
+		}
+	});
+});
+
+describe("spec render — generated documents", () => {
+	const PIECES = [
+		..."ab \n\r\t|\\*_`~[<>&#$@-:\u00a0\u200c\u200b\u202e",
+		..."\r\n;  ;<br>;&#x20;;&amp;;<!--;# ;## ;### ;* ;1. ;---;:-;://;www.; | ;\\|;U+000D;<code>U+000D</code>;Case;Examples".split(
+			";",
+		),
+	];
+	let seed = 32;
+	const random = (n: number) => {
+		seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+		return (seed >>> 8) % n;
+	};
+	const piece = () => PIECES[random(PIECES.length)] as string;
+	const text = () => Array.from({ length: 1 + random(5) }, piece).join("");
+	/** Two names that differ in one piece, the case where a lossy escape makes them equal. */
+	const pair = () => {
+		const pieces = Array.from({ length: 1 + random(4) }, piece);
+		return [pieces.join(""), pieces.with(random(pieces.length), piece()).join("")];
+	};
+
+	test("equal themselves, and different case names never look the same", () => {
+		for (let round = 0; round < 1500; round++) {
+			// The validator rejects blank names, and names of one rule that are equal once trimmed.
+			const names = [
+				...new Map(
+					Array.from({ length: 8 }, pair)
+						.flat()
+						.map((name) => [name.trim(), name]),
+				),
+			]
+				.filter(([trimmed]) => trimmed !== "")
+				.map(([, name]) => name);
+			const markdown = renderRules(
+				doc(
+					`x${text()}`,
+					names.map((name) => ({ name, input: name })),
+				),
+			);
+
+			const differences = compareRules(markdown, markdown);
+			if (differences.length > 0) throw new Error(JSON.stringify({ names, differences }));
+			const cells = [...read(markdown).html.matchAll(/<tr>\s*<td>([\s\S]*?)<\/td>/g)].map((m) => m[1]);
+			if (cells.length !== names.length || new Set(cells).size !== names.length) {
+				throw new Error(JSON.stringify({ names, cells }));
+			}
+		}
 	});
 });
 
@@ -375,7 +504,7 @@ To update it, save the output of \`astrograph spec render\` over it.
 		const current = (await render(project({ "rooms.yaml": spec }), "rooms.yaml")).stdout;
 		const res = await compare(edited(`${long}A`, `${long}\u001b[2JB`, current), spec);
 		expect(res.exitCode).toBe(1);
-		expect(res.stdout).toContain('xxx&#x1b;[2JB" }`');
+		expect(res.stdout).toContain('xxx\\u001b[2JB" }`');
 		expect(res.stdout).toContain('xxxA" }`');
 		expect(res.stdout.length).toBeLessThan(900);
 	});
@@ -396,14 +525,30 @@ To update it, save the output of \`astrograph spec render\` over it.
 		}
 		const dir = project();
 		for (const [target, message] of [
-			["absent.md", "cannot read absent.md: no such file"],
+			["absent.md", "cannot read absent.md: ENOENT"],
 			[".", "cannot read .: not a regular file"],
+			["rooms.yaml/rooms.md", "cannot read rooms.yaml/rooms.md: ENOTDIR"],
 		] as const) {
-			const res = await render(dir, "rooms.yaml", "--compare", target);
-			expect(res.exitCode).toBe(1);
-			expect(res.stdout).toBe("");
-			expect(res.stderr).toContain(message);
+			const res = cli(dir, "rooms.yaml", "--compare", target);
+			expect(res).toMatchObject({ exitCode: 1, stdout: "" });
+			expect(res.stderr).toStartWith(`error: ${message}`);
 		}
+	});
+
+	// Root reads any file.
+	test.skipIf(process.getuid?.() === 0)("a document without read permission is an error", async () => {
+		const dir = project({ "rooms.md": GOLDEN });
+		chmodSync(join(dir, "rooms.md"), 0o000);
+		const res = cli(dir, "rooms.yaml", "--compare", "rooms.md");
+		expect(res).toMatchObject({ exitCode: 1, stdout: "" });
+		expect(res.stderr).toStartWith("error: cannot read rooms.md: EACCES");
+	});
+
+	test("refuses more than one document instead of comparing only the last", async () => {
+		const dir = project({ "stale.md": "", "rooms.md": GOLDEN });
+		const res = cli(dir, "rooms.yaml", "--compare", "stale.md", "--compare", "rooms.md");
+		expect(res).toMatchObject({ exitCode: 1, stdout: "" });
+		expect(res.stderr).toStartWith("error: --compare takes one file");
 	});
 });
 
