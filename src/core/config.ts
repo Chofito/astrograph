@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const INDEX_DIR = ".astrograph";
@@ -33,7 +33,9 @@ export function loadConfig(root: string): Config {
 	try {
 		raw = JSON.parse(readFileSync(path, "utf8"));
 	} catch (error) {
-		throw new Error(`invalid ${path}: ${(error as Error).message}`);
+		// A link may lead to any file, and the parser's message quotes what it found there.
+		const linked = lstatSync(path).isSymbolicLink();
+		throw new Error(`invalid ${path}: ${linked ? "it is not valid JSON" : (error as Error).message}`);
 	}
 	if (typeof raw !== "object" || raw === null) return config;
 	const { exclude, maxFileSize } = raw as Record<string, unknown>;

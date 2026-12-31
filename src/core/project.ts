@@ -30,7 +30,7 @@ export function findProjectRoot(start: string): string | undefined {
  * The index directory of `root`. A repository can ship links that would send index writes
  * outside `.astrograph/`, so both the directory and the files written in it must be real.
  */
-function indexDir(root: string): string {
+export function indexDir(root: string): string {
 	const dir = join(resolve(root), INDEX_DIR);
 	const stat = lstatSync(dir, { throwIfNoEntry: false });
 	const link = stat?.isSymbolicLink()
