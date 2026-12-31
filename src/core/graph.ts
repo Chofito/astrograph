@@ -572,89 +572,106 @@ export class Graph {
 	}
 
 	/**
-	 * `possibleCallers` of many symbols together: each reference counted once, and none made by
-	 * one of those symbols. Symbols are reduced to their distinct names first, so a name that
-	 * many of them share is read once, not once per symbol.
+	 * Possible callers of what `affected` starts from, the changed files' symbols with tests aside.
+	 * Calls made by those symbols or at the top level of those files are left out.
 	 */
-	possibleCallersOf(ids: number[]): PossibleCallerSummary {
-		const own = new Set(ids);
-		// Name, side of the receiver rule and language family → the symbols a reference there may reach.
-		const wanted = new Map<string, { id: number; kind: string }[]>();
-		const names = new Set<string>();
-		for (const chunk of chunks(ids, 500)) {
+	possibleCallersOfFiles(paths: string[]): PossibleCallerSummary {
+		const seeds: SeedRow[] = [];
+		for (const chunk of chunks(paths, 500)) {
 			const rows = this.db
-				.query<{ id: number; name: string; kind: string; member: number; php: number }, number[]>(
-					`SELECT MIN(s.id) AS id, s.name, s.kind, s.parent_id IS NOT NULL AS member, f.lang = 'php' AS php
-					 FROM symbols s JOIN files f ON f.id = s.file_id
-					 WHERE s.id IN (${chunk.map(() => "?").join(",")})
-					 GROUP BY s.name, s.kind, member, php`,
+				.query<SeedRow, string[]>(
+					`SELECT ${SEED_COLUMNS} FROM symbols s JOIN files f ON f.id = s.file_id
+					 WHERE f.path IN (${chunk.map(() => "?").join(",")}) AND s.kind NOT IN ('suite', 'test', 'hook')`,
 				)
 				.all(...chunk);
-			for (const row of rows) {
-				const key = `${row.member} ${row.php} ${row.name}`;
-				const group = wanted.get(key);
-				if (group) group.push(row);
-				else wanted.set(key, [row]);
-				names.add(row.name);
-			}
+			for (const row of rows) seeds.push(row);
+		}
+		const own = new Set(seeds.map((s) => s.id));
+		const { summary, fileIds } = this.countPossible(seeds, own, new Set(paths));
+		const testFiles = this.filesWithTests([...new Set(fileIds)]);
+		return { ...summary, inTests: fileIds.filter((id) => testFiles.has(id)).length };
+	}
+
+	/**
+	 * `possibleCallers` of a class's members, which `impact` starts from too, leaving out calls
+	 * the class makes itself. `impact` does not say which are in tests, so `inTests` stays 0.
+	 */
+	possibleMemberCallers(symbol: SymbolInfo): PossibleCallerSummary {
+		const members = this.db
+			.query<SeedRow, [number]>(
+				`SELECT ${SEED_COLUMNS} FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.parent_id = ?`,
+			)
+			.all(symbol.id);
+		return this.countPossible(members, new Set([symbol.id, ...members.map((m) => m.id)])).summary;
+	}
+
+	/**
+	 * `possibleCallers` of many symbols together, each reference counted once. Symbols are reduced
+	 * to their distinct names first, so a name that many of them share is read once. Every
+	 * reference is counted under a target whose `callers` answer lists it.
+	 */
+	private countPossible(
+		seeds: SeedRow[],
+		own: Set<number>,
+		ownFiles?: Set<string>,
+	): { summary: PossibleCallerSummary; fileIds: number[] } {
+		// Name, side of the receiver rule and language family → the lowest id of each symbol kind.
+		const wanted = new Map<string, Map<string, number>>();
+		const names = new Set<string>();
+		for (const seed of seeds) {
+			const key = `${seed.member} ${seed.php} ${seed.name}`;
+			const kinds = wanted.get(key) ?? new Map<string, number>();
+			kinds.set(seed.kind, Math.min(seed.id, kinds.get(seed.kind) ?? seed.id));
+			wanted.set(key, kinds);
+			names.add(seed.name);
 		}
 
-		const targets = new Map<string, { id: number; name: string; count: number }>();
+		// Per key, how many references of each reference kind were found.
+		const found = new Map<string, { name: string; member: boolean; refKinds: Map<string, number> }>();
 		const fileIds: number[] = [];
 		let calls = 0;
 		for (const chunk of chunks([...names], 500)) {
 			const rows = this.db
 				.query<PossibleRow, string[]>(
-					`SELECT r.name, r.kind, r.from_id AS fromId, r.file_id AS fileId,
+					`SELECT r.name, r.kind, r.from_id AS fromId, r.file_id AS fileId, f.path,
 					        r.receiver IS NOT NULL AS member, f.lang = 'php' AS php
 					 FROM refs r JOIN files f ON f.id = r.file_id
 					 WHERE r.resolution = 'ambiguous' AND r.name IN (${chunk.map(() => "?").join(",")})`,
 				)
 				.all(...chunk);
 			for (const row of rows) {
-				if (row.fromId !== null && own.has(row.fromId)) continue;
+				if (row.fromId === null ? ownFiles?.has(row.path) : own.has(row.fromId)) continue;
 				const key = `${row.member} ${row.php} ${row.name}`;
-				const symbol = wanted
-					.get(key)
-					?.find((s) => isNameCandidate(s.kind, row.member === 1, row.member === 1 ? null : row.kind));
-				if (!symbol) continue;
+				const member = row.member === 1;
+				const kinds = wanted.get(key);
+				if (!kinds || ![...kinds.keys()].some((k) => isNameCandidate(k, member, member ? null : row.kind))) continue;
+				const entry = found.get(key) ?? { name: row.name, member, refKinds: new Map<string, number>() };
+				entry.refKinds.set(row.kind, (entry.refKinds.get(row.kind) ?? 0) + 1);
+				found.set(key, entry);
 				fileIds.push(row.fileId);
 				if (row.kind === "call") calls++;
-				// `callers` of one symbol lists one side and one family: the same key gets one hint.
-				const listedAs = key;
-				const target = targets.get(listedAs);
-				if (target) target.count++;
-				else targets.set(listedAs, { id: symbol.id, name: row.name, count: 1 });
 			}
 		}
 
-		const testFiles = this.filesWithTests([...new Set(fileIds)]);
-		return {
-			total: fileIds.length,
-			calls,
-			inTests: fileIds.filter((id) => testFiles.has(id)).length,
-			targets: [...targets.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name) || a.id - b.id),
-		};
-	}
-
-	/** Possible callers of what `affected` starts from: the changed files' symbols, tests aside. */
-	possibleCallersOfFiles(paths: string[]): PossibleCallerSummary {
-		const ids: number[] = [];
-		for (const chunk of chunks(paths, 500)) {
-			const rows = this.db
-				.query<{ id: number }, string[]>(
-					`SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id
-					 WHERE f.path IN (${chunk.map(() => "?").join(",")}) AND s.kind NOT IN ('suite', 'test', 'hook')`,
-				)
-				.all(...chunk);
-			for (const row of rows) ids.push(row.id);
+		const targets: PossibleCallerSummary["targets"] = [];
+		for (const [key, { name, member, refKinds }] of found) {
+			// `callers` of a class lists more reference kinds than that of a function: take the symbol
+			// that lists the most of what is left, until every reference is under one.
+			while (refKinds.size > 0) {
+				let best = { id: 0, count: 0, listed: [] as string[] };
+				for (const [kind, id] of wanted.get(key) ?? []) {
+					const listed = [...refKinds.keys()].filter((r) => isNameCandidate(kind, member, member ? null : r));
+					const count = listed.reduce((sum, r) => sum + (refKinds.get(r) ?? 0), 0);
+					if (count > best.count || (count === best.count && count > 0 && id < best.id)) {
+						best = { id, count, listed };
+					}
+				}
+				targets.push({ id: best.id, name, count: best.count });
+				for (const r of best.listed) refKinds.delete(r);
+			}
 		}
-		return this.possibleCallersOf(ids);
-	}
-
-	/** `possibleCallers` of a class's members, which `impact` starts from too. */
-	possibleMemberCallers(symbol: SymbolInfo): PossibleCallerSummary {
-		return this.possibleCallersOf(this.memberIds(symbol.id));
+		targets.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name) || a.id - b.id);
+		return { summary: { total: fileIds.length, calls, inTests: 0, targets }, fileIds };
 	}
 
 	/** Ambiguous references made by the symbol or its members, leaving types out as `callees` does. */
@@ -1501,7 +1518,18 @@ export class Graph {
 	}
 }
 
+const SEED_COLUMNS = "s.id, s.name, s.kind, s.parent_id IS NOT NULL AS member, f.lang = 'php' AS php";
+
+interface SeedRow {
+	id: number;
+	name: string;
+	kind: string;
+	member: number;
+	php: number;
+}
+
 interface PossibleRow {
+	path: string;
 	name: string;
 	kind: string;
 	fromId: number | null;

@@ -198,12 +198,25 @@ function ambiguousNoun(left: { total: number; calls: number }): string {
 	return left.calls === left.total ? "call(s)" : "reference(s)";
 }
 
+/**
+ * The answer with the fullest wording that stays within the budget; the last, shortest one, when
+ * none does. `variants` go from fullest to shortest.
+ */
+function fitted<T>(variants: T[], maxTokens: number, render: (variant: T) => string): string {
+	let text = "";
+	for (const variant of variants) {
+		text = render(variant);
+		if (estimateTokens(text) <= maxTokens) break;
+	}
+	return text;
+}
+
 const NAMES_SHOWN = 3;
 
-/** "astrograph_callers #3 (save: 2), #8 (total: 1) (+2 more name(s))". */
+/** "astrograph_callers #3 (save: 2), #8 (total: 1) (+2 more)". */
 function listWith({ targets }: PossibleCallerSummary): string {
 	const shown = targets.slice(0, NAMES_SHOWN).map((t) => `#${t.id} (${t.name}: ${t.count})`);
-	const more = targets.length > NAMES_SHOWN ? ` (+${targets.length - NAMES_SHOWN} more name(s))` : "";
+	const more = targets.length > NAMES_SHOWN ? ` (+${targets.length - NAMES_SHOWN} more)` : "";
 	return `astrograph_callers ${shown.join(", ")}${more}`;
 }
 
@@ -211,7 +224,7 @@ function listWith({ targets }: PossibleCallerSummary): string {
 function ambiguousCalleesNote(s: SymbolInfo, left: AmbiguousCallees): string {
 	const more = left.names.length > NAMES_SHOWN ? `, +${left.names.length - NAMES_SHOWN} more` : "";
 	const names = `${left.names.slice(0, NAMES_SHOWN).join(", ")}${more}`;
-	return `${left.total} ${ambiguousNoun(left)} in ${s.qualifiedName} have an unknown target (${names}): several symbols share the name. List them: astrograph_callees #${s.id} with includeExternal.`;
+	return `${left.total} ${ambiguousNoun(left)} in ${s.qualifiedName} to ${left.names.length} name(s) (${names}) have an unknown target: several symbols share each name. astrograph_callees #${s.id} with includeExternal lists them, one line per name.`;
 }
 
 export function formatCallers(
@@ -310,8 +323,20 @@ export function formatCallees(
 	const s = lookup.symbol;
 	const out = new Out(maxTokens);
 	if (edges.length === 0 && ambiguous?.total) {
-		out.add(`No resolved reference from ${s.qualifiedName} to an indexed symbol.`, ambiguousCalleesNote(s, ambiguous));
-	} else if (edges.length === 0) {
+		const head = `No resolved reference from ${s.qualifiedName} to an indexed symbol.`;
+		const count = `${ambiguous.total} ambiguous ${ambiguousNoun(ambiguous)}`;
+		const variants = [
+			[head, ambiguousCalleesNote(s, ambiguous)],
+			[head, `${count} left out; raise maxTokens`],
+			[`${s.qualifiedName}: ${count}.`],
+		];
+		return fitted(variants, maxTokens, (lines) => {
+			const short = new Out(maxTokens).add(...lines);
+			alsoMatches(short, lookup);
+			return short.toString();
+		});
+	}
+	if (edges.length === 0) {
 		out.add(`${s.qualifiedName} references no indexed symbols.`);
 	} else {
 		out.add(`${edges.length} symbol(s) referenced by ${s.kind} ${s.qualifiedName} (call line → target):`);
@@ -345,30 +370,41 @@ export function formatImpact(
 	maxTokens: number,
 ): string {
 	const s = lookup.symbol;
-	const notes: string[] = [];
-	if (possible.total) {
-		notes.push(
-			`${ambiguousSubject(s, possible)} and may also target this ${s.kind}; they are not traversed. List them with astrograph_callers #${s.id}.`,
-		);
-	}
-	const files = new Set(entries.map((e) => e.symbol.path));
-	const head = entries.length
-		? `Changing ${s.kind} ${s.qualifiedName} may affect ${entries.length} symbol(s) in ${files.size} file(s):`
-		: `No resolved reference path leads to ${s.qualifiedName}.`;
-	if (members.total) {
-		const long = `${members.total} ${ambiguousNoun(members)} with an unknown receiver may target a member of ${s.qualifiedName} (or a namesake); they are not traversed. List them: ${listWith(members)}`;
-		// Too small a budget keeps the count and drops how to list them.
-		const used = estimateTokens([head, ...notes, long].join("\n")) + (entries.length ? RESERVE : 0);
-		notes.push(
-			used < maxTokens
-				? long
-				: `${members.total} possible member ${ambiguousNoun(members)} not traversed; raise maxTokens`,
-		);
-	}
+	const own = possible.total
+		? [
+				`${ambiguousSubject(s, possible)} and may also target this ${s.kind}; they are not traversed. List them with astrograph_callers #${s.id}.`,
+			]
+		: [];
+	const render = (notes: string[]) => impactAnswer(lookup, entries, notes, page, maxTokens);
+	if (!members.total) return render(own);
+	const noun = ambiguousNoun(members);
+	const all = members.total + possible.total;
+	return fitted(
+		[
+			[
+				...own,
+				`${members.total} ${noun} with an unknown receiver may target a member of ${s.qualifiedName} (or a namesake); they are not traversed. List them: ${listWith(members)}`,
+			],
+			[...own, `${members.total} possible member ${noun} not traversed; raise maxTokens`],
+			[`+${all} ambiguous, not traversed.`],
+		],
+		maxTokens,
+		render,
+	);
+}
+
+function impactAnswer(
+	lookup: Lookup & { symbol: SymbolInfo },
+	entries: ImpactEntry[],
+	notes: string[],
+	page: Page,
+	maxTokens: number,
+): string {
+	const s = lookup.symbol;
 	const note = notes.join("\n");
 	if (entries.length === 0) {
 		const out = new Out(maxTokens);
-		if (note) out.add(head, ...notes);
+		if (note) out.add(`No resolved reference path leads to ${s.qualifiedName}.`, ...notes);
 		else out.add(`Nothing in the index depends on ${s.qualifiedName}.`);
 		alsoMatches(out, lookup);
 		return out.toString();
@@ -382,7 +418,8 @@ export function formatImpact(
 		.some((e) => e.resolution === "inferred");
 	const reserve = (hasInferredOnPage ? RESERVE_WITH_NOTE : RESERVE) + (note ? estimateTokens(note) + 1 : 0);
 	const out = new Out(maxTokens, reserve);
-	out.add(head);
+	const files = new Set(entries.map((e) => e.symbol.path));
+	out.add(`Changing ${s.kind} ${s.qualifiedName} may affect ${entries.length} symbol(s) in ${files.size} file(s):`);
 	const shown = renderList(
 		out,
 		sorted,
@@ -427,14 +464,33 @@ export function formatAffected(
 	page: Page,
 	maxTokens: number,
 ): string {
+	const render = (note: string | undefined) => affectedAnswer(result, note, page, maxTokens);
+	if (!possible.total) return render(undefined);
+	const inTests = possible.inTests ? ` (${possible.inTests} in files with tests)` : "";
+	const total = `  possible callers: ${possible.total}`;
+	const count = `${total}${inTests}`;
+	// The total is never dropped; how to list them and how many are in tests are, when they do not fit.
+	return fitted(
+		[
+			`${count}, ambiguous: not counted or followed. List them: ${listWith(possible)}`,
+			`${count}; raise maxTokens`,
+			count,
+			total,
+		],
+		maxTokens,
+		render,
+	);
+}
+
+function affectedAnswer(
+	result: AffectedResult,
+	/** The line about ambiguous calls left out, if any. */
+	possible: string | undefined,
+	page: Page,
+	maxTokens: number,
+): string {
 	const out = new Out(maxTokens).add(...formatAffectedSummary(result));
-	if (possible.total) {
-		const count = `  possible callers: ${possible.total} (${possible.inTests} in files with tests)`;
-		// The count is never dropped; how to list them is, when the budget is too small for it.
-		if (!out.fit(`${count}, ambiguous: not counted or followed. List them: ${listWith(possible)}`)) {
-			out.add(`${count}; raise maxTokens`);
-		}
-	}
+	if (possible) out.add(possible);
 
 	type Row = { section: string; text: string };
 	const rows: Row[] = [];
@@ -494,7 +550,7 @@ export function formatAffected(
 		if (result.files.length > 0) {
 			out.add(
 				"",
-				`No ${possible.total ? "resolved static reference" : "static references"} found for the indexed file(s). No static path does not imply tests can be skipped.`,
+				`No ${possible ? "resolved static reference" : "static references"} found for the indexed file(s). No static path does not imply tests can be skipped.`,
 			);
 		}
 		return out.toString();

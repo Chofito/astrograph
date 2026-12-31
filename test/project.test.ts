@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { INDEX_DIR, Project } from "../src/core";
 import { openDatabase, SCHEMA_VERSION } from "../src/core/db";
-import { estimateTokens, formatFooter } from "../src/format";
+import { estimateTokens, formatAffected, formatCallees, formatFooter, formatImpact } from "../src/format";
 import { type Args, getTool } from "../src/tools";
 
 /** A small mixed repo exercising every resolution route the linker supports. */
@@ -1429,18 +1429,17 @@ test("saves", () => {
 	test("trace and callees say why they found nothing", () => {
 		const trace = query("trace", { from: "checkout", to: "Cart.save" });
 		expect(trace).toStartWith("No resolved reference path from checkout to Cart.save within 6 hops.\n");
-		expect(trace).toContain("1 call(s) in checkout have an unknown target");
+		expect(trace).toContain("1 call(s) in checkout to 1 name(s) (save) have an unknown target");
 		expect(trace).toContain(`astrograph_callees ${id("checkout")} with includeExternal`);
 		const callees = query("callees", { symbol: "checkout" });
 		expect(callees).toStartWith("No resolved reference from checkout to an indexed symbol.\n");
-		expect(callees).toContain("1 call(s) in checkout have an unknown target");
-		expect(callees).toContain("(save)");
+		expect(callees).toContain("1 call(s) in checkout to 1 name(s) (save) have an unknown target");
 		// With includeExternal they are already listed.
 		const all = query("callees", { symbol: "checkout", includeExternal: true });
 		expect(all).toContain("save  [ambiguous]");
 		expect(all).not.toContain("unknown target");
 		// A class speaks for its members.
-		expect(query("callees", { symbol: "Draft" })).toContain("1 call(s) in Draft have an unknown target");
+		expect(query("callees", { symbol: "Draft" })).toContain("1 call(s) in Draft to 1 name(s)");
 	});
 
 	test("impact on a class reports possible calls to its members", () => {
@@ -1484,5 +1483,205 @@ test("saves", () => {
 				expect(estimateTokens(text)).toBeLessThanOrEqual(maxTokens);
 			}
 		}
+	});
+});
+
+describe("ambiguous references left out: hints, budgets and exclusions", () => {
+	const deep = "src/a/rather/long/directory/name/that/goes/on/and/on/for/a/while/to/make/paths/long";
+	const longName = "ReservationSettlementCoordinatorWithAVeryDescriptiveName";
+	const fillers = (prefix: string) => Array.from({ length: 600 }, (_, i) => `export const ${prefix}${i} = ${i};`);
+	const files: Record<string, string> = {
+		// Bare names declared by several kinds: each reference kind fits only some of them.
+		"src/dual.ts": `export interface Widget {}
+export function Widget() {}
+export const Thing = 1;
+export type Thing = string;`,
+		"src/dual2.ts": `export interface Widget {}
+export function Widget() {}
+export class Thing {}`,
+		"src/script1.js": `function a() { Widget(); }
+function b() { new Widget(); }
+function c() { new Thing(); }`,
+		"src/script2.tsx": `function d() { return <Thing />; }`,
+		// Calls made by the changed class or file itself.
+		"src/own.ts": `export class Draft {
+  static {
+    make().publish();
+  }
+  publish() {}
+}
+export class Post { publish() {} }
+make().publish();`,
+		"src/outside.ts": `export function send(x) { x.publish(); }`,
+		// Inferred dependents, a namesake class, a possible class call, members and long names.
+		[`${deep}/one.ts`]: `export class ${longName} {
+  settle() {}
+  refund() {}
+  onlyHere() {}
+}
+export function useOne(x) { x.onlyHere(); }
+export function useTwo(x) { useOne(x); }
+export function useThree() { return new ${longName}(); }`,
+		[`${deep}/two.ts`]: `export class ${longName} {
+  settle() {}
+  refund() {}
+}`,
+		"src/pending.ts": `export function reconcile(x) {
+  x.settle();
+  x.refund();
+  x.settle();
+  x.refund();
+  x.settle();
+}
+export function construct() { return new ${longName}(); }`,
+		"php/Shelf.php": `<?php
+class Shelf { public function stack() {} }
+class Rack { public function stack() {} }`,
+		"php/use.php": `<?php
+function fill($x) { return $x->stack(); }`,
+		"src/many1.ts": [`export class M1 { ping() {} a() {} b() {} c() {} d() {} }`, ...fillers("first")].join("\n"),
+		"src/many2.ts": [`export class M2 { ping() {} a() {} b() {} c() {} d() {} }`, ...fillers("second")].join("\n"),
+		"src/pings.ts": `export function hit(x) { x.ping(); x.a(); x.b(); x.c(); x.d(); }`,
+	};
+	let dir: string;
+	let repo: Project;
+
+	beforeAll(async () => {
+		dir = mkdtempSync(join(tmpdir(), "astrograph-left-out-"));
+		for (const [path, content] of Object.entries(files)) {
+			mkdirSync(dirname(join(dir, path)), { recursive: true });
+			writeFileSync(join(dir, path), content);
+		}
+		repo = Project.open(dir, { create: true });
+		await repo.sync();
+	});
+
+	afterAll(() => {
+		repo.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const query = (tool: string, args: Args) => {
+		const t = getTool(tool);
+		if (!t) throw new Error(`no tool ${tool}`);
+		return t.run(repo.graph, args);
+	};
+	const symbol = (ref: string) => {
+		const found = repo.graph.lookup(ref);
+		if (!found.symbol) throw new Error(`no symbol ${ref}`);
+		return found as typeof found & { symbol: NonNullable<typeof found.symbol> };
+	};
+
+	test("every counted reference is listed by one of the hinted symbols, once", () => {
+		for (const [file, total] of [
+			["src/dual.ts", 4],
+			["src/dual2.ts", 4],
+		] as const) {
+			const text = query("affected", { files: [file] });
+			expect(text).toContain(`possible callers: ${total}`);
+			const summary = repo.graph.possibleCallersOfFiles([file]);
+			expect(summary.targets.reduce((sum, t) => sum + t.count, 0)).toBe(total);
+			const listed = new Set<string>();
+			for (const target of summary.targets) {
+				const edges = repo.graph.possibleCallers(symbol(`#${target.id}`).symbol, 0, 100).edges;
+				expect(edges.length).toBeGreaterThanOrEqual(target.count);
+				for (const e of edges) listed.add(`${e.path}:${e.line}`);
+			}
+			expect(listed.size).toBe(total);
+		}
+	});
+
+	test("calls made by the class or the changed file itself are left out", () => {
+		// The static block is the class's own; the top-level call of its file is not.
+		expect(query("impact", { symbol: "Draft" })).toContain("2 call(s) with an unknown receiver");
+		expect(query("affected", { files: ["src/own.ts"] })).toContain("possible callers: 1,");
+	});
+
+	test("the count of callers in files with tests is printed only when there are some", () => {
+		const text = query("affected", { files: ["php/Shelf.php"] });
+		expect(text).toContain("possible callers: 1,");
+		expect(text).not.toContain("files with tests");
+	});
+
+	test("the hint takes the lowest id whatever the order of the files", () => {
+		const forward = repo.graph.possibleCallersOfFiles(["src/many1.ts", "src/many2.ts"]);
+		const backward = repo.graph.possibleCallersOfFiles(["src/many2.ts", "src/many1.ts"]);
+		expect(backward).toEqual(forward);
+		const ping = forward.targets.find((t) => t.name === "ping");
+		expect(ping?.id).toBe(Math.min(symbol("M1.ping").symbol.id, symbol("M2.ping").symbol.id));
+		const text = query("affected", { files: ["src/many1.ts", "src/many2.ts"] });
+		expect(text).toContain("(+2 more)");
+		expect(text).not.toContain("name(s)");
+	});
+
+	test("an empty callees or trace says that its list has one line per name", () => {
+		for (const text of [
+			query("callees", { symbol: "reconcile" }),
+			query("trace", { from: "reconcile", to: "useOne" }),
+		]) {
+			expect(text).toContain("5 call(s) in reconcile");
+			expect(text).toContain("2 name(s) (settle, refund)");
+			expect(text).toContain("one line per name");
+		}
+	});
+
+	test("below 100 tokens the count stays on the shortest line", () => {
+		for (let maxTokens = 10; maxTokens <= 24; maxTokens += 2) {
+			const text = query("callees", { symbol: "reconcile", maxTokens });
+			expect(text).toBe("reconcile: 5 ambiguous call(s).");
+		}
+		for (let maxTokens = 40; maxTokens <= 68; maxTokens++) {
+			const text = query("callees", { symbol: "reconcile", maxTokens });
+			expect(text).toContain("5");
+			expect(estimateTokens(text)).toBeLessThanOrEqual(maxTokens);
+		}
+		expect(query("affected", { files: [`${deep}/two.ts`], maxTokens: 10 })).toMatch(/possible callers: \d+$/m);
+	});
+
+	test("from 100 tokens no answer exceeds a budget that it fits without the counts", () => {
+		const none = { total: 0, calls: 0, inTests: 0, targets: [] };
+		const page = { offset: 0, limit: 100 };
+		const classes = [symbol(longName), symbol("Draft")];
+		const affected = [[`${deep}/one.ts`], [`${deep}/two.ts`], ["src/dual.ts"], ["php/Shelf.php"]];
+		const over: string[] = [];
+		const check = (label: string, maxTokens: number, without: string, text: string) => {
+			if (estimateTokens(without) <= maxTokens && estimateTokens(text) > maxTokens) {
+				over.push(`${label} @${maxTokens}: ${estimateTokens(text)}`);
+			}
+		};
+		// The sweep covers both notes, inferred dependents and the alternatives list.
+		const widest = query("impact", { symbol: longName });
+		expect(widest).toContain("[inferred]");
+		expect(widest).toContain(`named ${longName}`);
+		expect(widest).toContain("may target a member");
+		expect(widest).toContain("Other symbols share this name");
+		for (let maxTokens = 100; maxTokens <= 1000; maxTokens++) {
+			for (const lookup of classes) {
+				const entries = repo.graph.impact(lookup.symbol, 2);
+				const possible = repo.graph.possibleCallers(lookup.symbol);
+				check(
+					`impact ${lookup.symbol.name}`,
+					maxTokens,
+					formatImpact(lookup, entries, possible, none, page, maxTokens),
+					formatImpact(lookup, entries, possible, repo.graph.possibleMemberCallers(lookup.symbol), page, maxTokens),
+				);
+			}
+			for (const paths of affected) {
+				check(
+					`affected ${paths}`,
+					maxTokens,
+					formatAffected(repo.graph.affected(paths), none, page, maxTokens),
+					query("affected", { files: paths, maxTokens }),
+				);
+			}
+			const reconcile = symbol("reconcile");
+			check(
+				"callees",
+				maxTokens,
+				formatCallees(reconcile, [], undefined, page, maxTokens),
+				query("callees", { symbol: "reconcile", maxTokens }),
+			);
+		}
+		expect(over).toEqual([]);
 	});
 });

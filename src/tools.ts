@@ -235,7 +235,9 @@ export const TOOLS: Tool[] = [
 		run: (graph, a) =>
 			withSymbol(graph, String(a.symbol), (lookup) => {
 				const edges = graph.callees(lookup.symbol, { limit: 5000, includeExternal: a.includeExternal === true });
-				const ambiguous = edges.length === 0 ? graph.ambiguousCallees(lookup.symbol) : undefined;
+				// With `includeExternal` the ambiguous calls are among the edges.
+				const ambiguous =
+					edges.length === 0 && a.includeExternal !== true ? graph.ambiguousCallees(lookup.symbol) : undefined;
 				return formatCallees(lookup, edges, ambiguous, page(a, 50), num(a.maxTokens, 2000));
 			}),
 	},
