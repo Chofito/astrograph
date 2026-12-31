@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `spec review --base` works from a project in a subdirectory of the repository, such as a package in
+  a monorepo: it reads the baseline spec and bindings of the project, not files with the same names at
+  the repository root, and names changed files relative to the project, leaving out changes outside
+  it. Names with accents or other non-ASCII characters are no longer quoted and escaped
+  ([#89](https://github.com/Chofito/astrograph/issues/89)).
 - `spec review` finds the baseline spec and bindings when the project, spec or bindings path goes
   through a symbolic link, such as a project under `/tmp` on macOS. Before, `--base` reported the
   baseline as missing and `--base-dir` could read the proposed files as the baseline. A spec or

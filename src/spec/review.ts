@@ -1303,10 +1303,13 @@ export function diffDirectoryFiles(baseDir: string, proposedDir: string): string
 	return changed.sort();
 }
 
-/** Read-only git helper: lists files changed between `baseRef` and the current working tree (never switches branches). */
+/**
+ * Read-only git helper: lists files changed between `baseRef` and the current working tree (never switches branches).
+ * Names are relative to `projectDir`, which may be a subdirectory of the repository; changes outside it are left out.
+ */
 export function listGitChangedFiles(projectDir: string, baseRef: string): string[] {
 	const root = resolve(projectDir);
-	const diff = Bun.spawnSync(["git", "diff", "--name-only", baseRef], {
+	const diff = Bun.spawnSync(["git", "diff", "--name-only", "--relative", "-z", baseRef], {
 		cwd: root,
 		stdout: "pipe",
 		stderr: "pipe",
@@ -1317,18 +1320,18 @@ export function listGitChangedFiles(projectDir: string, baseRef: string): string
 	const changed = new Set<string>(
 		diff.stdout
 			.toString("utf8")
-			.split("\n")
+			.split("\0")
 			.map((s) => normalizePath(s))
 			.filter((p) => p && p !== INDEX_DIR && !p.startsWith(`${INDEX_DIR}/`)),
 	);
 
-	const untracked = Bun.spawnSync(["git", "ls-files", "--others", "--exclude-standard"], {
+	const untracked = Bun.spawnSync(["git", "ls-files", "--others", "--exclude-standard", "-z"], {
 		cwd: root,
 		stdout: "pipe",
 		stderr: "pipe",
 	});
 	if (untracked.exitCode === 0) {
-		for (const line of untracked.stdout.toString("utf8").split("\n")) {
+		for (const line of untracked.stdout.toString("utf8").split("\0")) {
 			const p = normalizePath(line);
 			if (p && p !== INDEX_DIR && !p.startsWith(`${INDEX_DIR}/`)) changed.add(p);
 		}
@@ -1339,7 +1342,7 @@ export function listGitChangedFiles(projectDir: string, baseRef: string): string
 /** Read-only git helper: reads a single file from `baseRef` via `git show` (never touches the working tree). */
 export function readGitFileAtRef(projectDir: string, baseRef: string, relPath: string): string | undefined {
 	const norm = normalizePath(relPath);
-	const res = Bun.spawnSync(["git", "show", `${baseRef}:${norm}`], {
+	const res = Bun.spawnSync(["git", "show", `${baseRef}:./${norm}`], {
 		cwd: resolve(projectDir),
 		stdout: "pipe",
 		stderr: "pipe",
