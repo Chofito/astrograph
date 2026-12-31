@@ -1185,6 +1185,42 @@ describe("change review — a spec that the baseline does not have", () => {
 		}
 	});
 
+	test("CLI spec review refuses to choose between baseline names that the disk takes for one", async () => {
+		const nfc = "specs/reuni\u00f3n.yaml";
+		const nfd = nfc.normalize("NFD");
+		// What is typed, the names that collide and the files of the baseline.
+		const cases: [string, [string, string], string[]][] = [
+			["specs/rooms.yaml", ["specs/ROOMS.yaml", "specs/Rooms.yaml"], ["specs/ROOMS.yaml", "specs/Rooms.yaml"]],
+			["specs/rooms.yaml", ["specs", "Specs"], ["specs/readme.md", "Specs/rooms.yaml"]],
+			["specs/rooms.yaml", ["SPECS", "Specs"], ["SPECS/readme.md", "Specs/rooms.yaml"]],
+			[nfc, [nfc, nfd], [nfc, nfd]],
+			[nfd, [nfd, nfc], [nfc, nfd]],
+		];
+		for (const [typed, [first, second], files] of cases) {
+			const repo = createProjectDir("twins", { ...codeOnly, [typed]: BASELINE_SPEC });
+			git(repo, "init", "-q", "-b", "main");
+			git(repo, "config", "core.ignorecase", "false");
+			git(repo, "config", "core.precomposeunicode", "false");
+			const blob = git(repo, "hash-object", "-w", typed).trim();
+			for (const file of files) git(repo, "update-index", "--add", "--cacheinfo", `100644,${blob},${file}`);
+			git(repo, "commit", "-q", "-m", "baseline");
+
+			const res = await run(repo, ["review", typed, "--base", "main"]);
+			// A disk that tells the names apart has the exact one, and then there is no doubt.
+			const isExact = typed === first || typed.startsWith(`${first}/`);
+			if (isExact && !existsSync(join(repo, second))) expect(res.exitCode).toBe(0);
+			else expect(res.err).toContain("differ only in letter case or accents");
+		}
+	});
+
+	test("CLI spec review --base-dir does not look through a link that leaves the baseline", async () => {
+		const { root, baseline } = await createNewSpec("--base-dir", codeOnly);
+		symlinkSync(createProjectDir("elsewhere", { "readme.md": "" }), join(baseline, "specs"));
+		const res = await run(root, [...args, "--base-dir", baseline]);
+		expect(res.err).toContain("leads outside the baseline directory");
+		expect(res.out).toBe("");
+	});
+
 	for (const mode of ["--base", "--base-dir"] as const) {
 		test(`CLI spec review ${mode} finds the baseline when the change adds a link to it`, async () => {
 			const { root, baseline } = await createNewSpec(mode, { ...codeOnly, "docs/rooms.yaml": BASELINE_SPEC });

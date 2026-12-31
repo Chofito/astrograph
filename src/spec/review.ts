@@ -1420,6 +1420,10 @@ export function findBaselineFile(projectDir: string, baseDir: string, relPath: s
 	for (const part of relPath.split("/")) {
 		let next = join(path, part);
 		if (!existsSync(next)) {
+			const from = relative(realpathSync(baseDir), realpathSync(path));
+			if (from === ".." || from.startsWith(`..${sep}`)) {
+				throw new ReviewBaselineError(`"${relative(baseDir, path)}" leads outside the baseline directory`);
+			}
 			const name = findName(readdirSync(path), part, folder);
 			if (name === undefined) return undefined;
 			next = join(path, name);
@@ -1433,17 +1437,23 @@ export function findBaselineFile(projectDir: string, baseDir: string, relPath: s
 
 /**
  * Finds `name` in a baseline folder. It may be spelled otherwise there, in the other Unicode form or, if the disk that
- * has the project's `folder` ignores it, in other letter case. Any other difference in case is an error: the caller
- * must not take a renamed file for a missing one.
+ * has the project's `folder` ignores it, in other letter case. Any other difference in case is an error, and so are two
+ * names that the disk takes for one: the caller must not take another file for the baseline, or a renamed one for new.
  */
 function findName(names: string[], name: string, folder: string): string | undefined {
-	if (names.includes(name)) return name;
-	const nfc = name.normalize("NFC");
-	const sameText = names.find((n) => n.normalize("NFC") === nfc);
-	if (sameText !== undefined) return sameText;
-	const otherCase = names.find((n) => n.normalize("NFC").toLowerCase() === nfc.toLowerCase());
-	if (otherCase === undefined || isSameFile(join(folder, name), join(folder, otherCase))) return otherCase;
-	throw new ReviewBaselineError(`the name there is "${otherCase}", not "${name}"`);
+	const key = (text: string) => text.normalize("NFC").toLowerCase();
+	const isSame = (other: string) => isSameFile(join(folder, name), join(folder, other));
+	const alike = names.filter((other) => other !== name && key(other) === key(name));
+	const exact = names.includes(name);
+	if (exact && !alike.some(isSame)) return name;
+	const [other] = alike;
+	if (other === undefined) return undefined;
+	if (exact || alike.length > 1) {
+		const all = (exact ? [name, ...alike] : alike).map((n) => `"${n}"`).join(" and ");
+		throw new ReviewBaselineError(`${all} differ only in letter case or accents there, so the right one is not clear`);
+	}
+	if (other.normalize("NFC") === name.normalize("NFC") || isSame(other)) return other;
+	throw new ReviewBaselineError(`the name there is "${other}", not "${name}"`);
 }
 
 function isSameFile(a: string, b: string): boolean {
