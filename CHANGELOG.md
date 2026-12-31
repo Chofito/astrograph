@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Stricter input:** specs, bindings and evidence with a number that would change when read
+  (`9007199254740993`, `1e-400`, `0.1000000000000000055`) no longer validate. Before, `spec check`
+  could report `pass` for two different numbers. Quote such a number as a string in both the spec
+  and the evidence. `1.0`, `1e2`, `-0` and `0.1` stay valid
+  ([#77](https://github.com/Chofito/astrograph/issues/77)).
+- A `__proto__` key in a spec, bindings or evidence file is now kept and compared like any other
+  key, and rejected where unknown fields are. It used to be dropped, so different values could
+  `pass`. Spec revisions change only for documents that contain that key.
 - `spec review` finds the baseline spec and bindings when the project, spec or bindings path goes
   through a symbolic link, such as a project under `/tmp` on macOS. Before, `--base` reported the
   baseline as missing and `--base-dir` could read the proposed files as the baseline. A spec or

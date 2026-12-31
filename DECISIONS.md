@@ -7,6 +7,15 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 
 ---
 
+**2026-12-31 — A number must equal the shortest decimal form of the float it is read as.**
+*Why:* specs and evidence are compared as 64-bit floats, so two different written numbers could
+become the same value and `pass`. Requiring the float to be mathematically exact would reject `0.1`.
+Comparing the written decimal value with the shortest one that identifies the float (what
+JavaScript prints) accepts every number a JSON serializer of that kind emits and rejects any digit
+that would be lost. The cost: serializers that print a fixed 17 digits (`0.10000000000000001`) are
+rejected even though they name the same float; print the shortest form or quote it.
+*Revisit if:* a real test harness can only emit fixed-precision numbers.
+
 **2026-12-31 — Project lookup stops at the Git root and never inherits a home index.**
 *Why:* an uninitialized worktree used to resolve to any index above it, so a query could read and
 re-sync an unrelated, much larger tree (an index in the home directory covers everything in it).
