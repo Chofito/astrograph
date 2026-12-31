@@ -43,7 +43,8 @@ canonicalized spec JSON (`sha256:<hex>`). Source revisions use `git:<HEAD>` on a
 `git:<HEAD>+dirty:<16-hex>` when tracked/untracked files outside `.astrograph/` have uncommitted
 changes, or `tree:<sha256>` outside git — ensuring uncommitted edits invalidate prior observations.
 `astrograph spec review <spec-file>` compares an explicit baseline (`--base <ref>` read via
-`git ls-tree`/`git cat-file` and indexed from a `git archive` in a temp dir, or `--base-dir <dir>`)
+`git ls-tree`/`git cat-file` and indexed from a `git archive` in a temp dir with the project's
+`config.json`, or `--base-dir <dir>`)
 against the proposed revision, reusing `Graph.affected`, `resolveBindings` and `evaluateEvidence` to
 emit a token-budgeted report grouped by rule and operation without changing the checked-out branch. A valid baseline without the
 spec is compared as an empty one, and the report says that nothing in it is approved. Only a path
