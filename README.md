@@ -15,11 +15,11 @@ an MCP server. Agents can start with signatures and request the source they need
 
 When an agent changes an operation, which decisions should it preserve? Which examples still
 pass? The [roadmap](ROADMAP.md) connects those questions to the code graph. The experimental spec
-workflow ships a rule validator (`astrograph spec validate <file>`), separate operation-to-symbol
-bindings (`astrograph spec bindings <file>`), revision-specific evidence checks
+workflow ships a rule validator (`astrograph spec validate <file>`), a Markdown view of the rules
+(`astrograph spec render <file>`), separate operation-to-symbol bindings
+(`astrograph spec bindings <file>`), revision-specific evidence checks
 (`astrograph spec check <file>`), and baseline-vs-proposed change review
-(`astrograph spec review <file>`). Markdown rendering is planned. The graph commands below describe
-the current code index.
+(`astrograph spec review <file>`). The graph commands below describe the current code index.
 
 ## Install
 
@@ -72,6 +72,7 @@ id from previous output (`#123`). Run `astrograph <command> --help` for each com
 | `serve --mcp` | Run the MCP server over stdio (what agent hosts launch) |
 | `install` / `uninstall` | Add or remove Astrograph from Claude Code, Cursor, Codex and opencode |
 | `spec validate <file>` | Validate an experimental YAML rule spec (no source or index required) |
+| `spec render <file>` | Print the rules as Markdown, or compare a Markdown file with them (`--compare`) |
 | `spec bindings <file>` | Resolve separate operation-to-symbol bindings or reverse-lookup an entry symbol |
 | `spec check <file>` | Compare approved examples against independent, revision-specific observations |
 | `spec review <file>` | Compare an explicit baseline with a proposed revision and report rule/code/evidence drift |
@@ -231,6 +232,38 @@ read is rejected with its `file:line:col`: `9007199254740993` (read as `90071992
 (read as `0`) or `0.1000000000000000055` (read as `0.1`). Quote it as a string in both the spec and the
 evidence to compare every digit. Other spellings of the same value (`1.0`, `1e2`, `-0`) are fine, and
 `0.1` is too. This applies to specs, bindings and evidence. `__proto__` is an ordinary key.
+
+**Markdown view (experimental).** Print the rules for a reviewer, and check in CI that a saved copy is
+current:
+
+```bash
+astrograph spec render specs/rooms.yaml > docs/rooms.md             # the redirect writes the file, not Astrograph
+astrograph spec render specs/rooms.yaml --compare docs/rooms.md     # read-only; exits 1 when they differ
+```
+
+```markdown
+<!-- astrograph:rules v1 rooms.turnover -->
+…
+## rooms.turnover
+…
+| Case | Operation | Input | Expected |
+| --- | --- | --- | --- |
+| exactly 15 minutes between bookings is allowed | all | `{ "gapMinutes": 15 }` | `{ "allowed": true, "calendarChanged": true }` |
+```
+
+- Each rule shows its ID, title, reason and operations, and one table row per example. `all` means
+  every operation of the rule. The examples are expectations: nothing is executed, and the page says so.
+- The output depends only on the content of the spec. Paths, dates, YAML style and key order never
+  change it, so a changed expectation is a one-row diff.
+- Text from the spec is shown as plain text: Markdown, links, addresses, `$math$` and `:emoji:` in it
+  stay as written. Characters that hide or reorder text, such as a right-to-left override, appear as
+  `U+202E` in a code span. Values are JSON, with invisible characters written as `\u` escapes.
+- The first line is a marker with the source rule IDs. It says where the page came from, not that it
+  is current: only `--compare` checks that.
+- `--compare` names each rule, case and column that differs, such as
+  `rule rooms.turnover · case exactly 15 minutes between bookings is allowed · Expected (line 31)`. It
+  ignores CRLF line endings and final newlines. Any other edit counts, so keep Markdown formatters
+  away from the file.
 
 **Operation bindings (experimental).** Keep operation-to-entry-point mappings in a separate YAML
 file so refactors never require editing business rules and application code needs no annotations:
