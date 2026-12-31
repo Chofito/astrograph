@@ -856,6 +856,70 @@ describe("incremental sync", () => {
 	});
 });
 
+describe("interrupted and simultaneous syncs", () => {
+	const FIRST = {
+		"a.ts": "export function a() {}\n",
+		"b.ts": 'import { a } from "./a";\nexport function b() { a(); }\n',
+		"old.ts": 'import { a } from "./a";\nexport function old() { a(); }\n',
+	};
+	async function inProject(files: Record<string, string>, body: (root: string) => Promise<void>) {
+		const root = mkdtempSync(join(tmpdir(), "astrograph-sync-"));
+		try {
+			for (const [path, content] of Object.entries(files)) writeFileSync(join(root, path), content);
+			await body(root);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	}
+	const callersOfA = (p: Project) => {
+		const target = p.graph.lookup("a").symbol;
+		if (!target) throw new Error("a is not indexed");
+		return p.graph
+			.callers(target)
+			.map((e) => `${e.symbol?.name}:${e.resolution}`)
+			.sort();
+	};
+
+	test("a sync that stopped before linking is finished by the next one", async () => {
+		await inProject(FIRST, async (root) => {
+			const stopped = Project.open(root, { create: true });
+			const stop = () => {
+				throw new Error("stopped");
+			};
+			await expect(stopped.sync({ onProgress: stop })).rejects.toThrow("stopped");
+			stopped.close();
+
+			const next = Project.open(root);
+			expect((await next.sync()).unchanged).toBe(3);
+			expect(callersOfA(next)).toEqual(["b:exact", "old:exact"]);
+
+			// Linked now: a sync without changes leaves the references alone.
+			next.db.exec("UPDATE refs SET resolution = 'untouched', target_id = NULL");
+			await next.sync();
+			expect(next.db.query("SELECT DISTINCT resolution FROM refs").all()).toEqual([{ resolution: "untouched" }]);
+			next.close();
+		});
+	});
+
+	test("simultaneous syncs index every file once", async () => {
+		await inProject(FIRST, async (root) => {
+			const projects = Array.from({ length: 3 }, () => Project.open(root, { create: true }));
+			await Promise.all(projects.map((p) => p.sync()));
+			for (const p of projects) expect(callersOfA(p)).toEqual(["b:exact", "old:exact"]);
+
+			rmSync(join(root, "old.ts"));
+			writeFileSync(join(root, "b.ts"), 'import { a } from "./a";\nexport function renamed() { a(); }\n');
+			writeFileSync(join(root, "c.ts"), 'import { a } from "./a";\nexport function c() { a(); }\n');
+			await Promise.all(projects.map((p) => p.sync()));
+			for (const p of projects) {
+				expect(p.db.query("SELECT path FROM files ORDER BY path").values().flat()).toEqual(["a.ts", "b.ts", "c.ts"]);
+				expect(callersOfA(p)).toEqual(["c:exact", "renamed:exact"]);
+				p.close();
+			}
+		});
+	});
+});
+
 describe("named tests, shared setup and fallbacks", () => {
 	test("direct references resolve back to distinguishable named test cases", () => {
 		expect(callerNames("chargeCard")).toEqual(["billing > charge > handles edge:exact"]);
