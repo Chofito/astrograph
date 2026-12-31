@@ -54,6 +54,10 @@ earlier output; use `#id` when a result lists several symbols with the same name
   `[external]` targets live in a library or the runtime.
 - "Nothing references X" means nothing in **indexed** code does. Dynamic calls (`obj[name]()`,
   `$this->$method()`, string-based DI, framework magic) are invisible to the graph.
+- `callers` lists apart the calls that may target X or another symbol with its name (unknown
+  receiver), and `impact` and `node` count them. They are not in the reference count or the impact
+  list: check them before changing X. For a class, ask about each method too. `affected`, `context`, `trace` and `callees` do not report
+  them, so "none" from those can miss such a call.
 - No `.astrograph/` directory: offer to run `astrograph init` in the project root.
 
 ## When grep is the right tool

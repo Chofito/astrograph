@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- `callers`, `impact` and `node` no longer leave ambiguous calls out without saying so
+  ([#88](https://github.com/Chofito/astrograph/issues/88)). When a call with an unknown receiver
+  may target the symbol or another with the same name, `callers` lists it apart with `path:line`
+  (`offset` pages on into that list), and `impact` and `node` give the count. They are never added
+  to the references or to the `impact` traversal. The index is rebuilt once after upgrading.
+- When the budget is too small for a single entry, a list asks for more `maxTokens` and no longer
+  offers to continue with the same `offset`.
+- A sync that stops halfway, for example because an agent session is closed, no longer leaves an
+  index that reports missing references as "Nothing in the index references" for good. The next
+  sync finishes the work, also on indexes that 0.2.3 left that way. Sessions that sync the same
+  project at once no longer fail with `UNIQUE constraint failed`
+  ([#95](https://github.com/Chofito/astrograph/issues/95)).
+- Opening an index waits while another process holds its lock or is still creating it. Before,
+  commands or MCP sessions started at the same moment could fail with `database is locked`, or
+  delete the index that another one was creating
+  ([#93](https://github.com/Chofito/astrograph/issues/93)).
+- **Stricter input:** specs, bindings and evidence with a number that would change when read
+  (`9007199254740993`, `1e-400`, `0.1000000000000000055`) no longer validate. Before, `spec check`
+  could report `pass` for two different numbers. Quote such a number as a string in both the spec
+  and the evidence. `1.0`, `1e2`, `-0` and `0.1` stay valid
+  ([#77](https://github.com/Chofito/astrograph/issues/77)).
+- A `__proto__` key in a spec, bindings or evidence file is now kept and compared like any other
+  key, and rejected where unknown fields are. It used to be dropped, so different values could
+  `pass`. Spec revisions change only for documents that contain that key.
+- `spec review` finds the baseline spec and bindings when the project, spec or bindings path goes
+  through a symbolic link, such as a project under `/tmp` on macOS. Before, `--base` reported the
+  baseline as missing and `--base-dir` could read the proposed files as the baseline. A spec or
+  bindings file outside the project is now an error that points to `--base-spec` or
+  `--base-bindings` ([#84](https://github.com/Chofito/astrograph/issues/84)).
+- `impact` now tags entries reachable only through inferred paths with `[inferred]` and prints the
+  explanatory note when a tag appears on the page ([#78](https://github.com/Chofito/astrograph/issues/78)).
+- `explore` now accounts for skipped symbols and preserves file headers when a source block
+  exceeds the remaining token budget, and `node --include-code` stays within `maxTokens` and
+  names the omitted lines when the first source line does not fit
+  ([#79](https://github.com/Chofito/astrograph/issues/79)).
+
 ## 0.2.3 — 2026-12-31
 
 **Security:** in 0.2.2, `astrograph init` followed symbolic links inside a repository's

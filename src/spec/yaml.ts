@@ -40,6 +40,20 @@ export function childPointer(parent: string, segment: string | number): string {
 	return `${parent}/${encoded}`;
 }
 
+/** Decimal value of a JSON number's text, as significant digits and exponent: equal for `1.0`, `1` and `10e-1`. */
+function decimalValue(text: string): string {
+	const sign = text.startsWith("-") ? "-" : "";
+	const [mantissa = "", exponent = "0"] = text.slice(sign.length).toLowerCase().split("e");
+	const [integer = "", fraction = ""] = mantissa.split(".");
+	const digits = integer + fraction;
+	let start = 0;
+	while (digits[start] === "0") start++;
+	if (start === digits.length) return "0";
+	let end = digits.length;
+	while (digits[end - 1] === "0") end--;
+	return `${sign}${digits.slice(start, end)}e${Number(exponent) - fraction.length + digits.length - end}`;
+}
+
 export function parseJsonCompatibleYaml(source: string, file: string): ParsedYamlResult {
 	const lineCounter = new LineCounter();
 	const docs = parseAllDocuments(source, {
@@ -265,7 +279,13 @@ export function parseJsonCompatibleYaml(source: string, file: string): ParsedYam
 
 				const converted = convertNode(pair.value, entryPtr);
 				if (converted !== undefined) {
-					result[keyStr] = converted;
+					// Plain assignment would drop a "__proto__" key: it calls the prototype setter.
+					Object.defineProperty(result, keyStr, {
+						value: converted,
+						enumerable: true,
+						configurable: true,
+						writable: true,
+					});
 				}
 			}
 
@@ -343,6 +363,14 @@ export function parseJsonCompatibleYaml(source: string, file: string): ParsedYam
 				if (!Number.isFinite(node.value) || !JSON_NUMBER_RE.test(src)) {
 					pushError(
 						`non-JSON number "${src}" is not allowed in the JSON-compatible subset; use a base-10 JSON number or quote it as a string`,
+						loc,
+						pointer,
+					);
+					return undefined;
+				}
+				if (decimalValue(src) !== decimalValue(String(node.value))) {
+					pushError(
+						`number "${src}" would be read as ${node.value}; quote it as a string to keep every digit`,
 						loc,
 						pointer,
 					);

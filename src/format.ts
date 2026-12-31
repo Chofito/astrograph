@@ -6,6 +6,8 @@ import type {
 	FileInfo,
 	ImpactEntry,
 	Lookup,
+	PossibleCallers,
+	Resolution,
 	Status,
 	SymbolInfo,
 	TraceStep,
@@ -32,7 +34,10 @@ export class Out {
 	private readonly lines: string[] = [];
 	private used = 0;
 
-	constructor(readonly maxTokens: number) {}
+	constructor(
+		readonly maxTokens: number,
+		public reserve = RESERVE,
+	) {}
 
 	/** Always added: headers and notes. */
 	add(...lines: string[]): this {
@@ -46,7 +51,7 @@ export class Out {
 	/** Added only if it fits while keeping room for a closing note. */
 	fit(text: string): boolean {
 		const cost = estimateTokens(text) + 1;
-		if (this.used + cost > this.maxTokens - RESERVE) return false;
+		if (this.used + cost > this.maxTokens - this.reserve) return false;
 		this.lines.push(text);
 		this.used += cost;
 		return true;
@@ -54,7 +59,7 @@ export class Out {
 
 	/** Tokens still available for content. */
 	get left(): number {
-		return this.maxTokens - RESERVE - this.used;
+		return this.maxTokens - this.reserve - this.used;
 	}
 
 	toString(): string {
@@ -79,7 +84,7 @@ function renderList<T>(
 	group?: (item: T) => string,
 	/** How to get the rest when there is no `offset` to continue with. */
 	hint?: string,
-): void {
+): number {
 	const end = Math.min(items.length, page.offset + page.limit);
 	let current: string | undefined;
 	let shown = page.offset;
@@ -91,7 +96,10 @@ function renderList<T>(
 		current = header;
 		shown = i + 1;
 	}
-	if (shown < items.length) {
+	if (shown === page.offset && shown < end) {
+		// Not even one fits, so the same offset would give the same answer.
+		out.add(`… ${items.length - shown} more (none shown); ${hint ?? "budget reached; raise maxTokens"}`);
+	} else if (shown < items.length) {
 		const range = `showing ${page.offset + 1}–${shown} of ${items.length}`;
 		const how =
 			hint ??
@@ -100,6 +108,7 @@ function renderList<T>(
 				: `continue with offset=${shown}`);
 		out.add(`… ${items.length - shown} more (${range}); ${how}`);
 	}
+	return shown;
 }
 
 export function symbolLine(s: SymbolInfo): string {
@@ -129,7 +138,14 @@ function alsoMatches(out: Out, lookup: Lookup): void {
 
 export function formatNode(
 	lookup: Lookup & { symbol: SymbolInfo },
-	extra: { parent?: SymbolInfo; members: SymbolInfo[]; callers: number; callees: number; code?: string },
+	extra: {
+		parent?: SymbolInfo;
+		members: SymbolInfo[];
+		callers: number;
+		possible: number;
+		callees: number;
+		code?: string;
+	},
 	maxTokens: number,
 ): string {
 	const s = lookup.symbol;
@@ -139,8 +155,14 @@ export function formatNode(
 		`  signature: ${s.signature}`,
 	);
 	if (extra.parent) out.add(`  member of: ${extra.parent.qualifiedName}  #${extra.parent.id}`);
-	out.add(`  referenced by: ${extra.callers}   references: ${extra.callees}`);
-	if (extra.code) out.add("", codeBlock(s, extra.code, out.left - 30));
+	const possible = extra.possible ? ` (+${extra.possible} possible, see astrograph_callers #${s.id})` : "";
+	out.add(`  referenced by: ${extra.callers}${possible}   references: ${extra.callees}`);
+	if (extra.code) {
+		const block = codeBlock(s, extra.code, out.left - 30);
+		if (!out.fit(`\n${block}`)) {
+			out.add("", `… lines ${s.startLine}-${s.endLine} not shown (budget); read them directly or raise maxTokens`);
+		}
+	}
 	if (extra.members.length > 0) {
 		out.add("", `members (${extra.members.length}):`);
 		renderList(
@@ -162,30 +184,96 @@ function edgeTag(edge: Edge): string {
 	return `${kind}${tag}`;
 }
 
+/** "3 call(s) named save have an unknown receiver": why these references have no target. */
+function ambiguousSubject(s: SymbolInfo, possible: PossibleCallers): string {
+	const noun = possible.calls === possible.total ? "call(s)" : "reference(s)";
+	const why = s.parentId === null ? "match more than one declaration" : "have an unknown receiver";
+	return `${possible.total} ${noun} named ${s.name} ${why}`;
+}
+
 export function formatCallers(
 	lookup: Lookup & { symbol: SymbolInfo },
 	edges: Edge[],
+	/** Fetched from `possibleOffset(edges.length, page)`. */
+	possible: PossibleCallers,
 	page: Page,
 	maxTokens: number,
 ): string {
 	const s = lookup.symbol;
-	const out = new Out(maxTokens);
+	const heading = possible.total
+		? `${ambiguousSubject(s, possible)} and may target this ${s.kind} or another with the same name (not counted above):`
+		: "";
+	// The reference list leaves room for the heading and the note that says where the rest is.
+	const out = new Out(maxTokens, possible.total ? RESERVE + estimateTokens(heading) + 22 : RESERVE);
+	let shown = 0;
 	if (edges.length === 0) {
-		out.add(`Nothing in the index references ${s.qualifiedName}.`);
+		out.add(
+			possible.total
+				? `No resolved reference to ${s.kind} ${s.qualifiedName} (${s.path}:${s.startLine}).`
+				: `Nothing in the index references ${s.qualifiedName}.`,
+		);
+	} else if (possible.total && page.offset >= edges.length) {
+		// A later page: only possible callers are left, so there is no list to head.
+		shown = edges.length;
+		out.add(
+			`${edges.length} reference(s) to ${s.kind} ${s.qualifiedName} (${s.path}:${s.startLine}), all before offset=${page.offset}.`,
+		);
 	} else {
 		out.add(`${edges.length} reference(s) to ${s.kind} ${s.qualifiedName} (${s.path}:${s.startLine}), by file:`);
-		renderList(
+		shown = renderList(
 			out,
 			edges,
 			page,
-			(e) =>
-				`  :${e.line}  ${e.symbol ? `${e.symbol.kind} ${e.symbol.qualifiedName}  #${e.symbol.id}` : "(file level)"}${edgeTag(e)}`,
+			(e) => `  :${e.line}  ${enclosing(e)}${edgeTag(e)}`,
 			(e) => e.path,
 		);
 		inferredNote(out, edges);
 	}
+	if (possible.total) {
+		out.reserve = RESERVE;
+		out.add("", heading);
+		listPossible(out, possible, edges.length, shown, page);
+	}
 	alsoMatches(out, lookup);
 	return out.toString();
+}
+
+/** One `offset` pages through the references first and the possible callers after them. */
+export function possibleOffset(references: number, page: Page): number {
+	return Math.max(0, page.offset - references);
+}
+
+function listPossible(out: Out, possible: PossibleCallers, references: number, shown: number, page: Page): void {
+	if (shown < references) {
+		out.add(`… not listed yet: they follow the references, from offset=${references}`);
+		return;
+	}
+	const start = possibleOffset(references, page);
+	if (start >= possible.total) {
+		out.add(`… all of them are before offset=${page.offset}`);
+		return;
+	}
+	const items = possible.edges.slice(0, page.limit - Math.max(0, references - page.offset));
+	let end = start;
+	for (const e of items) {
+		const kind = e.kind === "call" ? "" : ` ${e.kind}`;
+		if (!out.fit(`  ${e.path}:${e.line}  ${enclosing(e)}${kind}`)) break;
+		end++;
+	}
+	if (end >= possible.total) return;
+	const range = end > start ? `showing ${start + 1}–${end} of ${possible.total}` : `${possible.total} in total`;
+	const next = `continue with offset=${references + end}`;
+	const cut = end - start < items.length;
+	const how = !cut
+		? next
+		: end > start
+			? `budget reached; raise maxTokens or ${next}`
+			: "budget reached; raise maxTokens";
+	out.add(`… ${possible.total - end} more possible (${range}); ${how}`);
+}
+
+function enclosing(edge: Edge): string {
+	return edge.symbol ? `${edge.symbol.kind} ${edge.symbol.qualifiedName}  #${edge.symbol.id}` : "(file level)";
 }
 
 export function formatCallees(
@@ -211,37 +299,55 @@ export function formatCallees(
 	return out.toString();
 }
 
-function inferredNote(out: Out, edges: Edge[]): void {
-	if (edges.some((e) => e.resolution === "inferred")) {
-		out.add("[inferred] = matched by a unique method name; the receiver's type was not known.");
+const INFERRED_NOTE = "[inferred] = matched by a unique method name; the receiver's type was not known.";
+/** Room kept for both "… N more" and `INFERRED_NOTE`. */
+const RESERVE_WITH_NOTE = Math.max(RESERVE, 29 + estimateTokens(INFERRED_NOTE) + 1);
+
+function inferredNote(out: Out, items: readonly { resolution: Resolution }[]): void {
+	if (items.some((e) => e.resolution === "inferred")) {
+		out.add(INFERRED_NOTE);
 	}
 }
 
 export function formatImpact(
 	lookup: Lookup & { symbol: SymbolInfo },
 	entries: ImpactEntry[],
+	possible: PossibleCallers,
 	page: Page,
 	maxTokens: number,
 ): string {
 	const s = lookup.symbol;
-	const out = new Out(maxTokens);
+	const note = possible.total
+		? `${ambiguousSubject(s, possible)} and may also target this ${s.kind}; they are not traversed. List them with astrograph_callers #${s.id}.`
+		: "";
 	if (entries.length === 0) {
-		out.add(`Nothing in the index depends on ${s.qualifiedName}.`);
-	} else {
-		const files = new Set(entries.map((e) => e.symbol.path));
-		out.add(`Changing ${s.kind} ${s.qualifiedName} may affect ${entries.length} symbol(s) in ${files.size} file(s):`);
-		const sorted = [...entries].sort(
-			(a, b) =>
-				a.depth - b.depth || a.symbol.path.localeCompare(b.symbol.path) || a.symbol.startLine - b.symbol.startLine,
-		);
-		renderList(
-			out,
-			sorted,
-			page,
-			(e) => `    :${e.symbol.startLine}  ${e.symbol.kind} ${e.symbol.qualifiedName}  #${e.symbol.id}`,
-			(e) => `${e.depth === 1 ? "direct" : `depth ${e.depth}`}  ${e.symbol.path}`,
-		);
+		const out = new Out(maxTokens);
+		if (note) out.add(`No resolved reference path leads to ${s.qualifiedName}.`, note);
+		else out.add(`Nothing in the index depends on ${s.qualifiedName}.`);
+		alsoMatches(out, lookup);
+		return out.toString();
 	}
+	const sorted = [...entries].sort(
+		(a, b) =>
+			a.depth - b.depth || a.symbol.path.localeCompare(b.symbol.path) || a.symbol.startLine - b.symbol.startLine,
+	);
+	const hasInferredOnPage = sorted
+		.slice(page.offset, page.offset + page.limit)
+		.some((e) => e.resolution === "inferred");
+	const reserve = (hasInferredOnPage ? RESERVE_WITH_NOTE : RESERVE) + (note ? estimateTokens(note) + 1 : 0);
+	const out = new Out(maxTokens, reserve);
+	const files = new Set(entries.map((e) => e.symbol.path));
+	out.add(`Changing ${s.kind} ${s.qualifiedName} may affect ${entries.length} symbol(s) in ${files.size} file(s):`);
+	const shown = renderList(
+		out,
+		sorted,
+		page,
+		(e) =>
+			`    :${e.symbol.startLine}  ${e.symbol.kind} ${e.symbol.qualifiedName}  #${e.symbol.id}${e.resolution === "exact" ? "" : `  [${e.resolution}]`}`,
+		(e) => `${e.depth === 1 ? "direct" : `depth ${e.depth}`}  ${e.symbol.path}`,
+	);
+	inferredNote(out, sorted.slice(page.offset, shown));
+	if (note) out.add(note);
 	alsoMatches(out, lookup);
 	return out.toString();
 }
@@ -397,14 +503,16 @@ export function formatExplore(query: string, files: ExploreFile[], maxTokens: nu
 		for (const block of file.blocks) {
 			const header = printedHeader ? "" : `\n# ${file.path}\n`;
 			const room = out.left - estimateTokens(header) - 20;
-			if (room < 120) {
+			if (
+				room >= 120 &&
+				out.fit(
+					`${header}${block.symbol.kind} ${block.symbol.qualifiedName}  #${block.symbol.id}\n${codeBlock(block.symbol, block.code, room)}`,
+				)
+			) {
+				printedHeader = true;
+			} else {
 				skipped.push(block.symbol);
-				continue;
 			}
-			out.fit(
-				`${header}${block.symbol.kind} ${block.symbol.qualifiedName}  #${block.symbol.id}\n${codeBlock(block.symbol, block.code, room)}`,
-			);
-			printedHeader = true;
 		}
 	}
 	if (skipped.length > 0) {

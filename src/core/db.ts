@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 
 /** Bump when the schema, extraction or linking output changes; old indexes are rebuilt, never migrated. */
-export const SCHEMA_VERSION = "9";
+export const SCHEMA_VERSION = "10";
 
 const SCHEMA = `
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -53,6 +53,8 @@ CREATE TABLE refs (
 CREATE INDEX refs_target ON refs(target_id);
 CREATE INDEX refs_from ON refs(from_id);
 CREATE INDEX refs_file ON refs(file_id);
+-- Ambiguous references have no target; queries find the ones that may reach a symbol by name.
+CREATE INDEX refs_ambiguous ON refs(name) WHERE resolution = 'ambiguous';
 
 CREATE TABLE imports (
 	id INTEGER PRIMARY KEY,
@@ -82,37 +84,41 @@ CREATE INDEX test_fallbacks_file ON test_fallbacks(file_id);
 /**
  * Opens (or creates) the index. An index with another schema version is
  * deleted and recreated: it is a disposable cache of the source tree.
+ * Nothing else is a reason to delete it, because another process may be using it.
  */
 export function openDatabase(path: string): Database {
 	mkdirSync(dirname(path), { recursive: true });
-	if (existsSync(path)) {
-		const db = configure(new Database(path));
-		if (readVersion(db) === SCHEMA_VERSION) return db;
+	let db = configure(new Database(path, { create: true }));
+	const version = readVersion(db);
+	if (version === SCHEMA_VERSION) return db;
+	if (version !== undefined) {
 		db.close();
 		for (const suffix of ["", "-wal", "-shm"]) rmSync(path + suffix, { force: true });
+		db = configure(new Database(path, { create: true }));
 	}
-	const db = configure(new Database(path, { create: true }));
+	// Another process may be creating it too: wait for its lock, then look again.
 	db.transaction(() => {
+		if (readVersion(db) !== undefined) return;
 		db.exec(SCHEMA);
 		setMeta(db, "schema_version", SCHEMA_VERSION);
-	})();
+	}).immediate();
 	return db;
 }
 
 function configure(db: Database): Database {
-	db.exec("PRAGMA journal_mode = WAL");
+	// First: opening the WAL of an idle index takes a lock that another process may hold.
 	db.exec("PRAGMA busy_timeout = 10000");
+	db.exec("PRAGMA journal_mode = WAL");
 	db.exec("PRAGMA foreign_keys = ON");
 	db.exec("PRAGMA synchronous = NORMAL");
 	return db;
 }
 
+/** Undefined for a database without tables yet; "unknown" for tables that are not from this schema. */
 function readVersion(db: Database): string | undefined {
-	try {
-		return getMeta(db, "schema_version");
-	} catch {
-		return undefined;
-	}
+	const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all();
+	if (tables.length === 0) return undefined;
+	return (tables.some((t) => t.name === "meta") && getMeta(db, "schema_version")) || "unknown";
 }
 
 export function getMeta(db: Database, key: string): string | undefined {

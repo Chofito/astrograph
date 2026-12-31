@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { INDEX_DIR, Project } from "../src/core";
-import { SCHEMA_VERSION } from "../src/core/db";
+import { openDatabase, SCHEMA_VERSION } from "../src/core/db";
 import { estimateTokens, formatFooter } from "../src/format";
 import { type Args, getTool } from "../src/tools";
 
@@ -17,6 +17,12 @@ ${"    // An item in the parcel.\n".repeat(80)}    return 42;
   }
 }
 export function parcelLabel() { return "${"x".repeat(4096)}"; }`,
+	"src/wide.ts": `export const wideTable = "${"a".repeat(6000)}";
+export const wideSmall = 1;`,
+	"src/z.ts": `export const wideOther = 2;`,
+	"src/long-line.ts": `export function longFirstLine() { const s = "${"b".repeat(6000)}";
+  return s;
+}`,
 	"src/lib/db.ts": `
 		export class Database {
 			query(sql: string) { return sql; }
@@ -211,6 +217,24 @@ export function parcelLabel() { return "${"x".repeat(4096)}"; }`,
 		export function untypedCheckout(gateway: any) { return gateway.uniqueGatewayCharge(); }`,
 	"src/isolated.ts": `
 		export function isolatedHelper() { return 42; }`,
+	"src/store.ts": `
+		export class Store {
+			persistOrder(id: string) { return id; }
+			commitOrder(id: string) { return id; }
+		}`,
+	"src/store-use.ts": `
+		export function save(store) { return store.persistOrder("1"); }
+		export function outer() { return save(null); }`,
+	"src/store-mixed.ts": `
+		import { Store } from "./store";
+		export function commitExact(store: Store) { return store.commitOrder("1"); }
+		export function commitBoth(store, typed: Store) {
+			store.commitOrder("1");
+			return commitExact(typed);
+		}
+		export function commitCaller(store, typed: Store) {
+			return commitBoth(store, typed);
+		}`,
 	"test/billing.test.ts": `
 		import { beforeAll, describe, it, test } from "bun:test";
 		import {
@@ -490,10 +514,84 @@ describe("queries", () => {
 	test("impact includes transitive dependents", () => {
 		const query = project.graph.lookup("Database.query").symbol;
 		if (!query) throw new Error("missing query");
-		const names = project.graph.impact(query, 3).map((e) => e.symbol.qualifiedName);
+		const entries = project.graph.impact(query, 3);
+		const names = entries.map((e) => e.symbol.qualifiedName);
 		expect(names).toContain("UserRepo.find");
 		expect(names).toContain("Profile");
 		expect(names).toContain("App");
+		expect(entries.every((e) => e.resolution === "exact")).toBe(true);
+
+		const text = run("impact", { symbol: "Database.query", depth: 3 });
+		expect(text).not.toContain("[inferred]");
+	});
+
+	test("impact tags entries reachable only through inferred paths and explains the tag once", () => {
+		const persist = project.graph.lookup("Store.persistOrder").symbol;
+		if (!persist) throw new Error("missing Store.persistOrder");
+		expect(project.graph.impact(persist, 2).map((e) => `${e.symbol.qualifiedName}@${e.depth}:${e.resolution}`)).toEqual(
+			["save@1:inferred", "outer@2:inferred"],
+		);
+
+		const text = run("impact", { symbol: "Store.persistOrder", depth: 2 });
+		expect(text).toMatch(/function save\s+#\d+\s+\[inferred\]/);
+		expect(text).toMatch(/function outer\s+#\d+\s+\[inferred\]/);
+		const note = "[inferred] = matched by a unique method name; the receiver's type was not known.";
+		expect(text.split(note)).toHaveLength(2);
+	});
+
+	test("impact clears inferred when a longer exact path reaches the symbol within depth, keeping shortest depth", () => {
+		const commit = project.graph.lookup("Store.commitOrder").symbol;
+		if (!commit) throw new Error("missing Store.commitOrder");
+
+		const byKey = (depth: number) =>
+			project.graph
+				.impact(commit, depth)
+				.map((e) => `${e.symbol.qualifiedName}@${e.depth}:${e.resolution}`)
+				.sort();
+
+		// At depth 1: commitExact is exact; commitBoth only has the depth-1 inferred edge.
+		expect(byKey(1)).toEqual(["commitBoth@1:inferred", "commitExact@1:exact"]);
+
+		// At depth 2: commitBoth now has an exact path of length 2 (via commitExact),
+		// stays at shortest depth 1, and is untagged; commitCaller's exact path is length 3 (> 2).
+		expect(byKey(2)).toEqual(["commitBoth@1:exact", "commitCaller@2:inferred", "commitExact@1:exact"]);
+
+		const d2Text = run("impact", { symbol: "Store.commitOrder", depth: 2 });
+		expect(d2Text).toMatch(/direct\s+src\/store-mixed\.ts[\s\S]*function commitBoth\s+#\d+(?!\s+\[inferred\])/);
+		expect(d2Text).toMatch(/depth 2\s+src\/store-mixed\.ts[\s\S]*function commitCaller\s+#\d+\s+\[inferred\]/);
+		expect(d2Text).toContain("[inferred] = matched by a unique method name; the receiver's type was not known.");
+
+		// At depth 3: commitCaller now has a length-3 exact path, stays at depth 2, and has no tag or note.
+		expect(byKey(3)).toEqual(["commitBoth@1:exact", "commitCaller@2:exact", "commitExact@1:exact"]);
+		const d3Text = run("impact", { symbol: "Store.commitOrder", depth: 3 });
+		expect(d3Text).not.toContain("[inferred]");
+	});
+
+	test("impact shows the inferred note only when a tag is on the page and fits the budget", () => {
+		const note = "[inferred] = matched by a unique method name; the receiver's type was not known.";
+
+		// Page 1 shows only the two exact depth-1 entries; the inferred depth-2 entry is on page 2.
+		const page1 = run("impact", { symbol: "Store.commitOrder", depth: 2, limit: 2, offset: 0 });
+		expect(page1).toContain("commitExact");
+		expect(page1).toContain("commitBoth");
+		expect(page1).not.toContain("[inferred]");
+		expect(page1).toContain("continue with offset=2");
+
+		const page2 = run("impact", { symbol: "Store.commitOrder", depth: 2, limit: 2, offset: 2 });
+		expect(page2).toMatch(/function commitCaller\s+#\d+\s+\[inferred\]/);
+		expect(page2).toContain(note);
+
+		// Tight budget where a tagged entry fits: the note still fits within maxTokens.
+		const tight = run("impact", { symbol: "Store.persistOrder", depth: 2, maxTokens: 90 });
+		expect(tight).toMatch(/function save\s+#\d+\s+\[inferred\]/);
+		expect(tight).toContain("… 1 more");
+		expect(tight).toContain(note);
+		expect(estimateTokens(tight)).toBeLessThanOrEqual(90);
+
+		// Tiny budget where no entry fits: neither tag nor note appears.
+		const tiny = run("impact", { symbol: "Store.persistOrder", depth: 2, maxTokens: 55 });
+		expect(tiny).toContain("2 more (none shown)");
+		expect(tiny).not.toContain("[inferred]");
 	});
 
 	test("trace includes the outbound line on a single hop", () => {
@@ -613,6 +711,99 @@ describe("budgets", () => {
 		expect(tiny).toContain("… and 2 more");
 	});
 
+	test("explore accounts for every selected symbol and keeps file headers when a line exceeds the budget", () => {
+		const selected = project.graph.explore({ query: "wide", maxFiles: 12 });
+		const pathByName = new Map(selected.flatMap((f) => f.blocks.map((b) => [b.symbol.qualifiedName, f.path])));
+		const total = pathByName.size;
+		expect(total).toBe(3);
+
+		for (const maxTokens of [80, 110, 200, 400, 1500, 2000, 4000]) {
+			const text = run("explore", { query: "wide", maxTokens });
+			const skipMatch = /\n\n(\d+) more matching symbol\(s\) without source[^\n]*\n([\s\S]*)$/.exec(text);
+			const body = skipMatch ? text.slice(0, skipMatch.index) : text;
+
+			// Every shown symbol must appear under its own file's header.
+			const shownNames: string[] = [];
+			let currentFile: string | undefined;
+			let inFence = false;
+			for (const line of body.split("\n")) {
+				if (line.startsWith("```")) {
+					inFence = !inFence;
+					continue;
+				}
+				if (inFence) continue;
+				if (line.startsWith("# ")) {
+					currentFile = line.slice(2);
+					continue;
+				}
+				const sym = /^(?:constant|function|class|method|interface|type|property|enum) (\S+) {2}#\d+$/.exec(line);
+				if (sym?.[1]) {
+					expect(currentFile).toBe(pathByName.get(sym[1]));
+					shownNames.push(sym[1]);
+				}
+			}
+
+			const listedNames: string[] = [];
+			let counted = 0;
+			if (skipMatch) {
+				const tail = skipMatch[2] ?? "";
+				for (const line of tail.split("\n")) {
+					const more = /^ {2}… and (\d+) more$/.exec(line);
+					if (more?.[1]) {
+						counted = Number(more[1]);
+						continue;
+					}
+					const sym = /^ {2}(?:constant|function|class|method|interface|type|property|enum) (\S+) {2}/.exec(line);
+					if (sym?.[1]) listedNames.push(sym[1]);
+				}
+				expect(listedNames.length + counted).toBe(Number(skipMatch[1]));
+			}
+
+			expect(new Set([...shownNames, ...listedNames]).size).toBe(shownNames.length + listedNames.length);
+			expect(shownNames.length + listedNames.length + counted).toBe(total);
+			expect(estimateTokens(text)).toBeLessThanOrEqual(maxTokens);
+
+			if (maxTokens === 400 || maxTokens === 1500) {
+				expect(shownNames).toContain("wideSmall");
+				expect(shownNames).not.toContain("wideTable");
+				expect(listedNames).toContain("wideTable");
+				expect(text).not.toContain("a".repeat(32));
+			}
+			if (maxTokens >= 2000) {
+				expect(shownNames).toHaveLength(total);
+				expect(listedNames).toHaveLength(0);
+				expect(counted).toBe(0);
+				expect(text).toContain("a".repeat(6000));
+			}
+		}
+	});
+
+	test("node --include-code stays within maxTokens and names missing lines when the first line is too long", () => {
+		for (const maxTokens of [200, 400, 1500]) {
+			const single = run("node", { symbol: "wideTable", includeCode: true, maxTokens });
+			expect(estimateTokens(single)).toBeLessThanOrEqual(maxTokens);
+			expect(single).toContain("… lines 1-1 not shown (budget); read them directly or raise maxTokens");
+			expect(single).not.toContain("a".repeat(200));
+
+			const multi = run("node", { symbol: "longFirstLine", includeCode: true, maxTokens });
+			expect(estimateTokens(multi)).toBeLessThanOrEqual(maxTokens);
+			expect(multi).toContain("… lines 1-3 not shown (budget); read them directly or raise maxTokens");
+			expect(multi).not.toContain("b".repeat(200));
+		}
+
+		for (const maxTokens of [2000, 4000]) {
+			const single = run("node", { symbol: "wideTable", includeCode: true, maxTokens });
+			expect(estimateTokens(single)).toBeLessThanOrEqual(maxTokens);
+			expect(single).toContain("a".repeat(6000));
+			expect(single).not.toContain("not shown (budget)");
+
+			const multi = run("node", { symbol: "longFirstLine", includeCode: true, maxTokens });
+			expect(estimateTokens(multi)).toBeLessThanOrEqual(maxTokens);
+			expect(multi).toContain("b".repeat(6000));
+			expect(multi).not.toContain("not shown (budget)");
+		}
+	});
+
 	test("lists say what was cut and how to continue", () => {
 		const text = run("callers", { symbol: "Database.query", limit: 1 });
 		expect(text).toContain("… 1 more (showing 1–1 of 2); continue with offset=1");
@@ -662,6 +853,110 @@ describe("incremental sync", () => {
 		result = await project.sync();
 		expect(result.removed).toBe(1);
 		expect(project.graph.lookup("shout").symbol).toBeUndefined();
+	});
+});
+
+describe("interrupted and simultaneous syncs", () => {
+	const FIRST = {
+		"a.ts": "export function a() {}\n",
+		"b.ts": 'import { a } from "./a";\nexport function b() { a(); }\n',
+		"old.ts": 'import { a } from "./a";\nexport function old() { a(); }\n',
+	};
+	async function inProject(files: Record<string, string>, body: (root: string) => Promise<void>) {
+		const root = mkdtempSync(join(tmpdir(), "astrograph-sync-"));
+		try {
+			for (const [path, content] of Object.entries(files)) writeFileSync(join(root, path), content);
+			await body(root);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	}
+	const callersOfA = (p: Project) => {
+		const target = p.graph.lookup("a").symbol;
+		if (!target) throw new Error("a is not indexed");
+		return p.graph
+			.callers(target)
+			.map((e) => `${e.symbol?.name}:${e.resolution}`)
+			.sort();
+	};
+
+	test("a sync that stopped before linking is finished by the next one", async () => {
+		await inProject(FIRST, async (root) => {
+			const stopped = Project.open(root, { create: true });
+			const stop = () => {
+				throw new Error("stopped");
+			};
+			await expect(stopped.sync({ onProgress: stop })).rejects.toThrow("stopped");
+			stopped.close();
+
+			const next = Project.open(root);
+			expect((await next.sync()).unchanged).toBe(3);
+			expect(callersOfA(next)).toEqual(["b:exact", "old:exact"]);
+
+			// Linked now: a sync without changes leaves the references alone.
+			next.db.exec("UPDATE refs SET resolution = 'untouched', target_id = NULL");
+			await next.sync();
+			expect(next.db.query("SELECT DISTINCT resolution FROM refs").all()).toEqual([{ resolution: "untouched" }]);
+			next.close();
+		});
+	});
+
+	test("simultaneous syncs index every file once", async () => {
+		await inProject(FIRST, async (root) => {
+			const projects = Array.from({ length: 3 }, () => Project.open(root, { create: true }));
+			await Promise.all(projects.map((p) => p.sync()));
+			for (const p of projects) expect(callersOfA(p)).toEqual(["b:exact", "old:exact"]);
+
+			rmSync(join(root, "old.ts"));
+			writeFileSync(join(root, "b.ts"), 'import { a } from "./a";\nexport function renamed() { a(); }\n');
+			writeFileSync(join(root, "c.ts"), 'import { a } from "./a";\nexport function c() { a(); }\n');
+			await Promise.all(projects.map((p) => p.sync()));
+			for (const p of projects) {
+				expect(p.db.query("SELECT path FROM files ORDER BY path").values().flat()).toEqual(["a.ts", "b.ts", "c.ts"]);
+				expect(callersOfA(p)).toEqual(["c:exact", "renamed:exact"]);
+				p.close();
+			}
+		});
+	});
+});
+
+describe("opening an index that another process is using", () => {
+	/** Runs `begin` on the index in another process, opens it here, and runs `end` there 300 ms later. */
+	async function openDuring(begin: string, end: string, existing: boolean) {
+		const dir = mkdtempSync(join(tmpdir(), "astrograph-locked-"));
+		try {
+			const path = join(dir, "graph.db");
+			if (existing) openDatabase(path).close();
+			const other = `
+				const db = new (require("bun:sqlite").Database)(process.argv[1], { create: true });
+				db.exec("PRAGMA journal_mode = WAL");
+				db.exec(process.argv[2]);
+				console.log("ready");
+				setTimeout(() => { db.exec(process.argv[3]); db.close(); }, 300);`;
+			const child = Bun.spawn(["bun", "-e", other, path, begin, end], { stdout: "pipe", stderr: "inherit" });
+			await child.stdout.getReader().read();
+			const db = openDatabase(path);
+			try {
+				expect(await child.exited).toBe(0);
+				return db.query<{ key: string; value: string }, []>("SELECT key, value FROM meta ORDER BY key").all();
+			} finally {
+				db.close();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+	const version = { key: "schema_version", value: SCHEMA_VERSION };
+
+	test("waits for its lock", async () => {
+		const begin = "PRAGMA locking_mode = EXCLUSIVE; BEGIN IMMEDIATE";
+		expect(await openDuring(begin, "COMMIT", true)).toEqual([version]);
+	});
+
+	test("keeps an index that is still being created", async () => {
+		const create = `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+			INSERT INTO meta VALUES ('by', 'other'), ('schema_version', '${SCHEMA_VERSION}'); COMMIT`;
+		expect(await openDuring("BEGIN IMMEDIATE", create, false)).toEqual([{ key: "by", value: "other" }, version]);
 	});
 });
 
@@ -879,5 +1174,155 @@ describe("affected", () => {
 			maxTokens: 500,
 		});
 		expect(second).toContain(`showing ${nextOffset + 1}–`);
+	});
+});
+
+describe("ambiguous references", () => {
+	const files: Record<string, string> = {
+		"src/store.ts": `export class Cart { total() {} save() {} reset() {} only() {} }
+export class Invoice { total() {} save() {} reset() {} }
+export function total() {}
+export class Worker { boot() {} }`,
+		"src/use.ts": `import { Cart } from "./store";
+export function typed(cart: Cart) { cart.total(); cart.save(); cart.only(); }
+export function once(a) { a.save(); a.reset(); }
+export function many(a, b) {
+  a.total();
+  b.total();
+  a.total();
+}`,
+		"src/boot-a.js": `function boot() {}`,
+		"src/boot-b.js": `function boot() {}`,
+		"src/run.js": `function start(a) {
+  boot();
+}`,
+		"php/Shelf.php": `<?php
+class Shelf { public function total() {} }
+class Rack { public function total() {} }
+function count_all($x) { return $x->total(); }`,
+	};
+	let dir: string;
+	let repo: Project;
+
+	beforeAll(async () => {
+		dir = mkdtempSync(join(tmpdir(), "astrograph-ambiguous-"));
+		for (const [path, content] of Object.entries(files)) {
+			mkdirSync(dirname(join(dir, path)), { recursive: true });
+			writeFileSync(join(dir, path), content);
+		}
+		repo = Project.open(dir, { create: true });
+		await repo.sync();
+	});
+
+	afterAll(() => {
+		repo.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const query = (tool: string, args: Args) => {
+		const t = getTool(tool);
+		if (!t) throw new Error(`no tool ${tool}`);
+		return t.run(repo.graph, args);
+	};
+	const id = (ref: string) => `#${repo.graph.lookup(ref).symbol?.id}`;
+	/** The `path:line` of every possible caller listed in an answer. */
+	const listed = (text: string) => [...text.matchAll(/^ {2}(\S+:\d+) {2}/gm)].map((m) => m[1]);
+
+	test("zero: a method with a unique name answers as before", () => {
+		expect(query("callers", { symbol: "Cart.only" })).toBe(
+			`1 reference(s) to method Cart.only (src/store.ts:1), by file:\nsrc/use.ts\n  :2  function typed  ${id("typed")}`,
+		);
+		expect(query("impact", { symbol: "Cart.only" })).not.toContain("unknown receiver");
+		expect(query("node", { symbol: "Cart.only" })).toContain("  referenced by: 1   references: 0");
+	});
+
+	test("one: the possible caller is listed apart, with path:line and its enclosing symbol", () => {
+		const text = query("callers", { symbol: "Cart.save" });
+		expect(text).toStartWith("1 reference(s) to method Cart.save (src/store.ts:1), by file:\nsrc/use.ts\n  :2  ");
+		expect(text).toContain(
+			"1 call(s) named save have an unknown receiver and may target this method or another with the same name",
+		);
+		expect(text).toContain(`  src/use.ts:3  function once  ${id("once")}`);
+		expect(listed(text)).toEqual(["src/use.ts:3"]);
+	});
+
+	test("many: a top-level function and the other language are not counted", () => {
+		expect(listed(query("callers", { symbol: "Cart.total" }))).toEqual([
+			"src/use.ts:5",
+			"src/use.ts:6",
+			"src/use.ts:7",
+		]);
+		expect(listed(query("callers", { symbol: "Shelf::total" }))).toEqual(["php/Shelf.php:4"]);
+		const fn = query("callers", { symbol: "src/store.ts:total" });
+		expect(fn).toStartWith("Nothing in the index references total.\n");
+		expect(fn).not.toContain("unknown receiver");
+	});
+
+	test("a bare call that several top-level declarations match is not a method's", () => {
+		const text = query("callers", { symbol: "src/boot-a.js:boot" });
+		expect(text).toContain("may target this function or another with the same name");
+		expect(listed(text)).toEqual(["src/run.js:2"]);
+		expect(query("callers", { symbol: "Worker.boot" })).toBe("Nothing in the index references Worker.boot.");
+	});
+
+	test("with no resolved reference, the answer does not say nothing references it", () => {
+		const text = query("callers", { symbol: "Cart.reset" });
+		expect(text).toStartWith("No resolved reference to method Cart.reset (src/store.ts:1).");
+		expect(text).not.toContain("Nothing in the index");
+		expect(listed(text)).toEqual(["src/use.ts:3"]);
+	});
+
+	test("impact and node give the count, and impact's entries do not change", () => {
+		const symbol = id("Cart.total");
+		const impact = query("impact", { symbol: "Cart.total" });
+		expect(impact).toContain("may affect 1 symbol(s) in 1 file(s)");
+		expect(impact).not.toContain("function many");
+		expect(impact).toContain(`3 call(s) named total have an unknown receiver`);
+		expect(impact).toContain(`astrograph_callers ${symbol}`);
+		expect(query("node", { symbol: "Cart.total" })).toContain(
+			`  referenced by: 1 (+3 possible, see astrograph_callers ${symbol})   references: 0`,
+		);
+		const none = query("impact", { symbol: "Cart.reset" });
+		expect(none).toStartWith("No resolved reference path leads to Cart.reset.");
+		expect(none).toContain("1 call(s) named reset have an unknown receiver");
+	});
+
+	test("limit and offset page through the references and then the possible callers", () => {
+		const first = query("callers", { symbol: "Cart.total", limit: 2 });
+		expect(listed(first)).toEqual(["src/use.ts:5"]);
+		expect(first).toContain("… 2 more possible (showing 1–1 of 3); continue with offset=2");
+		const next = query("callers", { symbol: "Cart.total", offset: 2 });
+		expect(listed(next)).toEqual(["src/use.ts:6", "src/use.ts:7"]);
+		expect(next).toStartWith("1 reference(s) to method Cart.total (src/store.ts:1), all before offset=2.\n\n");
+	});
+
+	test("a tight budget keeps the count and says where the rest starts", () => {
+		const text = query("callers", { symbol: "Cart.total", maxTokens: 10 });
+		expect(text).toContain("3 call(s) named total have an unknown receiver");
+		expect(listed(text)).toEqual([]);
+		expect(text).toContain("offset=1");
+		const rest = query("callers", { symbol: "Cart.total", offset: 1, maxTokens: 110 });
+		expect(listed(rest).length).toBeGreaterThan(0);
+		expect(listed(rest).length).toBeLessThan(3);
+		expect(rest).toMatch(/… [12] more possible \(showing 1–[12] of 3\); budget reached/);
+		expect(estimateTokens(rest)).toBeLessThanOrEqual(110);
+	});
+
+	test("an answer never sends the caller back to the same offset", () => {
+		for (const symbol of ["Cart.total", "Cart.save", "Cart.only"]) {
+			for (let maxTokens = 10; maxTokens <= 200; maxTokens += 5) {
+				for (let offset = 0; offset < 4; offset++) {
+					const text = query("callers", { symbol, offset, maxTokens });
+					const next = /continue with offset=(\d+)/.exec(text)?.[1];
+					if (next) expect(Number(next)).toBeGreaterThan(offset);
+				}
+			}
+		}
+	});
+
+	test("an offset past both lists says so", () => {
+		const text = query("callers", { symbol: "Cart.total", offset: 10 });
+		expect(listed(text)).toEqual([]);
+		expect(text).toEndWith("(not counted above):\n… all of them are before offset=10");
 	});
 });

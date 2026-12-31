@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getMeta } from "./db";
 import type { TestFallbackKind, TestFallbackReason } from "./extract/types";
-import type { Resolution } from "./link";
+import { isNameCandidate, type Resolution } from "./link";
 
 export interface SymbolInfo {
 	id: number;
@@ -29,6 +29,15 @@ export interface Edge {
 	line: number;
 	kind: string;
 	resolution: Resolution;
+}
+
+/** Ambiguous references that may target a symbol or another one of its name. */
+export interface PossibleCallers {
+	total: number;
+	/** How many of them are calls; the rest instantiate, extend, render or name a type. */
+	calls: number;
+	/** The requested page, empty when only the counts were asked for. */
+	edges: Edge[];
 }
 
 export interface Lookup {
@@ -63,6 +72,7 @@ export function splitPathQualifiedSymbol(ref: string): { path: string; symbol: s
 export interface ImpactEntry {
 	symbol: SymbolInfo;
 	depth: number;
+	resolution: Resolution;
 }
 
 interface TraceLink {
@@ -509,6 +519,40 @@ export class Graph {
 		return rows.map(toEdge);
 	}
 
+	/**
+	 * References stored without a target because several symbols share the name, this one among
+	 * them. Never mixed into `callers` or `impact`: any of them may belong to another symbol.
+	 */
+	possibleCallers(symbol: SymbolInfo, offset = 0, limit = 0): PossibleCallers {
+		const isMember = symbol.parentId !== null;
+		// The linker matches names across languages, but PHP and JS cannot call each other.
+		const where = `r.resolution = 'ambiguous' AND r.name = ?1 AND (rf.lang = 'php') = ?2
+			AND r.receiver IS ${isMember ? "NOT NULL" : "NULL"}`;
+		const params = [symbol.name, symbol.lang === "php" ? 1 : 0];
+		const groups = this.db
+			.query<{ kind: string; n: number }, (string | number)[]>(
+				`SELECT r.kind, COUNT(*) AS n FROM refs r JOIN files rf ON rf.id = r.file_id WHERE ${where} GROUP BY r.kind`,
+			)
+			.all(...params)
+			.filter((g) => isNameCandidate(symbol.kind, isMember, isMember ? null : g.kind));
+		const total = groups.reduce((sum, g) => sum + g.n, 0);
+		const calls = groups.find((g) => g.kind === "call")?.n ?? 0;
+		if (limit === 0 || offset >= total) return { total, calls, edges: [] };
+		const rows = this.db
+			.query<EdgeRow, (string | number)[]>(
+				`SELECT r.kind AS edgeKind, r.line, r.name AS refName, r.resolution, rf.path AS refPath, ${SYMBOL_COLUMNS}
+				 FROM refs r
+				 JOIN files rf ON rf.id = r.file_id
+				 LEFT JOIN symbols s ON s.id = r.from_id
+				 LEFT JOIN files f ON f.id = s.file_id
+				 WHERE ${where} AND r.kind IN (${groups.map(() => "?").join(",")})
+				 ORDER BY rf.path, r.line, r.id
+				 LIMIT ? OFFSET ?`,
+			)
+			.all(...params, ...groups.map((g) => g.kind), limit, offset);
+		return { total, calls, edges: rows.map(toEdge) };
+	}
+
 	callees(symbol: SymbolInfo, opts: { limit?: number; includeExternal?: boolean } = {}): Edge[] {
 		const ids = [symbol.id, ...this.memberIds(symbol.id)];
 		// Types a symbol mentions are not things it calls; `callers` and `impact` still count them.
@@ -540,29 +584,50 @@ export class Graph {
 
 	/** Everything that (transitively) references the symbol or one of its members. */
 	impact(symbol: SymbolInfo, depth = 2): ImpactEntry[] {
-		const seen = new Set<number>([symbol.id]);
-		let frontier = [symbol.id, ...this.memberIds(symbol.id)];
-		for (const id of frontier) seen.add(id);
-		const result: ImpactEntry[] = [];
-		for (let level = 1; level <= depth && frontier.length > 0; level++) {
-			const next: number[] = [];
-			for (const chunk of chunks(frontier, 500)) {
+		const seeds = [symbol.id, ...this.memberIds(symbol.id)];
+		const depthById = new Map<number, number>();
+		const resolutionById = new Map<number, Resolution>();
+		for (const id of seeds) {
+			depthById.set(id, 0);
+			resolutionById.set(id, "exact");
+		}
+		const orderedIds: number[] = [];
+		let frontier = new Map<number, Resolution>(seeds.map((id) => [id, "exact"]));
+
+		for (let level = 1; level <= depth && frontier.size > 0; level++) {
+			const next = new Map<number, Resolution>();
+			const frontierIds = [...frontier.keys()];
+			for (const chunk of chunks(frontierIds, 500)) {
 				const rows = this.db
-					.query<{ id: number }, number[]>(
-						`SELECT DISTINCT from_id AS id FROM refs
+					.query<{ fromId: number; targetId: number; resolution: Resolution }, number[]>(
+						`SELECT DISTINCT from_id AS fromId, target_id AS targetId, resolution FROM refs
 						 WHERE target_id IN (${chunk.map(() => "?").join(",")}) AND from_id IS NOT NULL`,
 					)
 					.all(...chunk);
-				for (const { id } of rows) {
-					if (seen.has(id)) continue;
-					seen.add(id);
-					next.push(id);
+				for (const { fromId, targetId, resolution } of rows) {
+					const targetRes = frontier.get(targetId);
+					if (!targetRes) continue;
+					const res = combineResolution(targetRes, resolution);
+					const best = resolutionById.get(fromId);
+					if (best === undefined) {
+						depthById.set(fromId, level);
+						resolutionById.set(fromId, res);
+						orderedIds.push(fromId);
+						next.set(fromId, res);
+					} else if (best !== "exact" && res === "exact") {
+						resolutionById.set(fromId, "exact");
+						next.set(fromId, "exact");
+					}
 				}
 			}
-			for (const s of this.byIds(next)) result.push({ symbol: s, depth: level });
 			frontier = next;
 		}
-		return result;
+
+		return this.byIds(orderedIds).map((s) => ({
+			symbol: s,
+			depth: depthById.get(s.id) as number,
+			resolution: resolutionById.get(s.id) as Resolution,
+		}));
 	}
 
 	/** Shortest reference path from one symbol to another (breadth-first). */

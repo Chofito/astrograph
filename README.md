@@ -134,10 +134,16 @@ gitignore-style patterns. Files larger than `maxFileSize` bytes (default 512 KB)
 
 What it does **not** do: full type inference. A call on a value whose type is never written down
 (`const repo = makeRepo()` where `makeRepo` has no return type) is matched by method name only
-when that name is unique in the project (tagged `inferred`), or reported as `ambiguous` when several
-methods share it. When no project method has the name, a call that starts at a package import or a
-runtime global (`z.string().min()`) is `external`, and anything else is `unresolved`.
-`astrograph status` shows how much of the project resolved.
+when that name is unique in the project (tagged `inferred` in `callers`, `callees`, `impact` and
+`affected`), or reported as `ambiguous` when several methods share it. When no project method has
+the name, a call that starts at a package import or a runtime global (`z.string().min()`) is
+`external`, and anything else is `unresolved`. `astrograph status` shows how much of the project
+resolved.
+
+An `ambiguous` call has no target, so it is never counted as a reference or followed by `impact`.
+`callers` lists the ones that may target the symbol apart from its references, and `impact` and
+`node` say how many there are. These cover the symbol's own name: for calls that may target a
+method of a class, ask about that method.
 
 ## Specs (experimental)
 
@@ -220,6 +226,12 @@ nulls, unquoted ISO dates/timestamps, `.inf`/`.nan`, hex/octal/leading-zero/unde
 numbers). Quote strings explicitly when you mean literal text such as `"14"`, `"yes"` or
 `"2026-12-18"`.
 
+Numbers are compared as 64-bit floats, so a number whose written decimal value would change when
+read is rejected with its `file:line:col`: `9007199254740993` (read as `9007199254740992`), `1e-400`
+(read as `0`) or `0.1000000000000000055` (read as `0.1`). Quote it as a string in both the spec and the
+evidence to compare every digit. Other spellings of the same value (`1.0`, `1e2`, `-0`) are fine, and
+`0.1` is too. This applies to specs, bindings and evidence. `__proto__` is an ordinary key.
+
 **Operation bindings (experimental).** Keep operation-to-entry-point mappings in a separate YAML
 file so refactors never require editing business rules and application code needs no annotations:
 
@@ -275,6 +287,9 @@ astrograph spec review specs/rooms.yaml \
   --evidence observations.json \
   --doc DECISIONS.md
 ```
+
+The spec and bindings must be inside the project (`--path`) once symbolic links are followed, unless
+`--base-spec` or `--base-bindings` names the baseline file.
 
 The report is bounded by `--max-tokens` (default `3000`) and grouped by rule and operation:
 
@@ -348,6 +363,17 @@ bun run dev -- status      # run the CLI from source
 bun run typecheck
 bun run check              # biome lint + format check
 bun test
+```
+
+`test/shipped-behavior.test.ts` compares Astrograph's own CLI with examples approved in closed issues
+(`test/fixtures/spec/shipped-behavior.yaml`). To review a change with them, save the observations
+inside `.astrograph/`, where they do not change the source revision:
+
+```bash
+ASTROGRAPH_OBSERVATIONS=.astrograph/observations.json bun test test/shipped-behavior.test.ts
+bun run dev -- spec check test/fixtures/spec/shipped-behavior.yaml --evidence .astrograph/observations.json
+bun run dev -- spec review test/fixtures/spec/shipped-behavior.yaml --base main \
+  --bindings test/fixtures/spec/shipped-behavior.bindings.yaml --evidence .astrograph/observations.json
 ```
 
 The web site (landing + docs) lives in `apps/site` and is built separately.
