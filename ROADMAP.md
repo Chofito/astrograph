@@ -79,8 +79,7 @@ result to continue, revise or stop the experiment. Keep private examples private
 ## Ongoing
 
 [Graph and context quality](https://github.com/Chofito/astrograph/milestone/3) covers navigation
-and fixes that help reviewers trust the output. The priority is that no query answers "none" when it
-left ambiguous calls out ([#99](https://github.com/Chofito/astrograph/issues/99)).
+and fixes that help reviewers trust the output. An answer never says "none" when it left something out.
 
 - Compare answer correctness, calls and cumulative context cost with and without Astrograph
   ([#3](https://github.com/Chofito/astrograph/issues/3)). Check meaning as well as keyword matches.

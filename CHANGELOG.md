@@ -6,6 +6,12 @@
   table with the input and expected result of each example. `--compare <markdown-file>` checks a saved
   copy without changing it, exits 1 when it differs and names the rule, case and column
   ([#32](https://github.com/Chofito/astrograph/issues/32)).
+- `affected`, `trace`, `callees` and `impact` on a class no longer leave ambiguous calls out without
+  saying so ([#99](https://github.com/Chofito/astrograph/issues/99)). `affected` counts the possible
+  callers of the changed files, and how many are in files with tests. `trace` and `callees` report
+  the ambiguous calls of the starting symbol when they would otherwise find nothing. `impact` on a
+  class counts possible calls to its members. Each says how to list them. Those calls are never
+  followed or added to results.
 - `spec review --base` works from a project in a subdirectory of the repository, such as a package in
   a monorepo: it reads the baseline spec and bindings of the project, not files with the same names at
   the repository root, and names changed files relative to the project, leaving out changes outside
