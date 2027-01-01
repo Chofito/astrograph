@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `--help` and `-h` show the usage of every command and do nothing else, also next to other options.
+  Before, `install --help --yes` and `uninstall --help --yes` changed the configuration of your agents,
+  `uninit --help` looked for an index in a folder named `--help`, and `init`, `index` and `serve` had no
+  help. `uninit` and `serve` now refuse unknown options too
+  ([#113](https://github.com/Chofito/astrograph/issues/113)).
+- An invalid `.astrograph/config.json` ends a command with one line on stderr and exit code 1, not with a
+  stack trace. MCP tools answer with the same message
+  ([#113](https://github.com/Chofito/astrograph/issues/113)).
 - Context reserves space for ranked symbol headings before adding source. Trace identifies the
   file and line of each reference and the method responsible for a class hop.
 

@@ -1,5 +1,5 @@
 export type { Config } from "./config";
-export { INDEX_DIR, loadConfig } from "./config";
+export { ConfigError, INDEX_DIR, loadConfig } from "./config";
 export type {
 	AffectedDependent,
 	AffectedFallback,

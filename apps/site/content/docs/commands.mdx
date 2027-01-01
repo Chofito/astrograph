@@ -3,6 +3,9 @@ title: Commands
 description: Every CLI command and option.
 ---
 
+`astrograph <command> --help` (or `-h`) shows the options of a command and does nothing else, also next to
+other options. An unknown option is an error, and the command does not start.
+
 ## Index
 
 | Command | What it does |
@@ -182,6 +185,9 @@ invalid stop the review with an error.
 ```json
 { "exclude": ["public/vendor/", "*.generated.ts"], "maxFileSize": 512000 }
 ```
+
+If the file is not valid JSON, commands stop with one line that names it, and MCP tools answer with the
+same message.
 
 `exclude` takes gitignore-style patterns, applied on top of `.gitignore` and the defaults
 (`node_modules/`, `vendor/`, `dist/`, `build/`, `out/`, `coverage/`, `.next/`, minified bundles).

@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import pkg from "../../package.json";
-import { findCheckoutRoot, INDEX_DIR, NotIndexedError, Project, type SyncResult } from "../core";
+import { ConfigError, findCheckoutRoot, INDEX_DIR, NotIndexedError, Project, type SyncResult } from "../core";
 import { DocumentsError } from "../docs/document";
 import { serveMcp } from "../mcp";
 import { ReviewBaselineError, RulesQueryError } from "../spec";
@@ -9,7 +9,7 @@ import { type Args, TOOLS, type Tool } from "../tools";
 import { runInstall } from "./install/command-install";
 import { runUninstall } from "./install/command-uninstall";
 import { runSpec } from "./spec";
-import { CliError, type CliRunResult, parseCommandArgs, stringValue, style } from "./util";
+import { booleanValue, CliError, type CliRunResult, parseCommandArgs, stringValue, style } from "./util";
 
 const USAGE = `astrograph ${pkg.version} — local code graph for TypeScript, JavaScript and PHP
 
@@ -37,6 +37,31 @@ Spec (experimental)
 
 Run \`astrograph <command> --help\` for a command's options.`;
 
+const INIT_USAGE = `Usage: astrograph init [dir] [options]
+
+Create .astrograph/ in a directory (default: the current one) and build the index.
+
+Options:
+      --force       Rebuild the index from scratch
+  -p, --path <dir>  Same as [dir]`;
+
+const INDEX_USAGE = `Usage: astrograph index [dir] [options]
+
+Bring the nearest index within this checkout up to date. \`sync\` is the same command.
+
+Options:
+      --force       Rebuild the index from scratch in this exact directory, creating it if needed
+  -p, --path <dir>  Same as [dir]`;
+
+const UNINIT_USAGE = `Usage: astrograph uninit [dir]
+
+Delete .astrograph/ from a directory (default: the current one), with its index and
+config.json. It does not ask.`;
+
+const SERVE_USAGE = `Usage: astrograph serve --mcp
+
+Run the MCP server over stdio. Agent hosts launch this command.`;
+
 export async function main(argv: string[]): Promise<number> {
 	const [command, ...rest] = argv;
 	try {
@@ -57,9 +82,7 @@ export async function main(argv: string[]): Promise<number> {
 			case "uninit":
 				return runUninit(rest);
 			case "serve":
-				if (!rest.includes("--mcp")) throw new CliError("usage: astrograph serve --mcp");
-				await serveMcp(process.cwd());
-				return 0;
+				return await runServe(rest);
 			case "install":
 				return emit(await runInstall(rest, { cwd: process.cwd() }));
 			case "uninstall":
@@ -74,6 +97,7 @@ export async function main(argv: string[]): Promise<number> {
 		if (
 			error instanceof CliError ||
 			error instanceof NotIndexedError ||
+			error instanceof ConfigError ||
 			error instanceof DocumentsError ||
 			error instanceof RulesQueryError ||
 			error instanceof ReviewBaselineError
@@ -87,6 +111,10 @@ export async function main(argv: string[]): Promise<number> {
 
 async function runIndex(args: string[], opts: { create: boolean }): Promise<number> {
 	const parsed = parseCommandArgs(args, { force: { type: "boolean" }, path: { type: "string", short: "p" } });
+	if (booleanValue(parsed.values, "help")) {
+		print(opts.create ? INIT_USAGE : INDEX_USAGE);
+		return 0;
+	}
 	const dir = resolve(parsed.positionals[0] ?? stringValue(parsed.values, "path") ?? ".");
 	if (parsed.values.force) Project.resetDatabase(dir);
 	const project = opts.create || parsed.values.force ? Project.open(dir, { create: true }) : Project.find(dir);
@@ -123,8 +151,24 @@ function summary(project: Project, result: SyncResult): string {
 }
 
 function runUninit(args: string[]): number {
-	const dir = resolve(args[0] ?? ".");
+	const parsed = parseCommandArgs(args);
+	if (booleanValue(parsed.values, "help")) {
+		print(UNINIT_USAGE);
+		return 0;
+	}
+	const dir = resolve(parsed.positionals[0] ?? ".");
 	print(Project.remove(dir) ? `removed ${join(dir, INDEX_DIR)}` : `no index at ${dir}`);
+	return 0;
+}
+
+async function runServe(args: string[]): Promise<number> {
+	const parsed = parseCommandArgs(args, { mcp: { type: "boolean" } });
+	if (booleanValue(parsed.values, "help")) {
+		print(SERVE_USAGE);
+		return 0;
+	}
+	if (!booleanValue(parsed.values, "mcp")) throw new CliError("usage: astrograph serve --mcp");
+	await serveMcp(process.cwd());
 	return 0;
 }
 
