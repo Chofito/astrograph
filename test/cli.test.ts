@@ -82,6 +82,9 @@ describe("--help", () => {
 	test.each([
 		"install --target claude --location local --yes --help",
 		"uninstall --target claude -yh",
+		"uninstall -yh --bogus",
+		"install -hy --location",
+		"uninstall --target -yh",
 		"uninstall --yes --target --help",
 		"init --force --help",
 		"index --force -h",

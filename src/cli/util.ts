@@ -47,7 +47,7 @@ export interface ParsedArgs {
 
 /** Every command has `--help` and `-h`. They win over the other options, even wrong ones, so check `help` first. */
 export function parseCommandArgs(args: string[], options: OptionConfig = {}): ParsedArgs {
-	if (asksForHelp(args)) return { values: { help: true }, positionals: [] };
+	if (asksForHelp(args, options)) return { values: { help: true }, positionals: [] };
 	try {
 		const parsed = parseArgs({
 			args,
@@ -62,9 +62,18 @@ export function parseCommandArgs(args: string[], options: OptionConfig = {}): Pa
 }
 
 /** What follows `--` is a name, not an option. */
-export function asksForHelp(args: string[]): boolean {
-	const end = args.indexOf("--");
-	return (end < 0 ? args : args.slice(0, end)).some((arg) => arg === "--help" || arg === "-h");
+export function asksForHelp(args: string[], options: OptionConfig = {}): boolean {
+	for (const arg of args) {
+		if (arg === "--") break;
+		if (arg === "--help") return true;
+		if (!arg.startsWith("-") || arg.startsWith("--")) continue;
+		// A string option consumes the rest of its token, e.g. the h in -phome.
+		for (const flag of arg.slice(1)) {
+			if (flag === "h") return true;
+			if (!Object.values(options).some((o) => o.short === flag && o.type === "boolean")) break;
+		}
+	}
+	return false;
 }
 
 export function stringValue(values: ParsedArgs["values"], name: string): string | undefined {
