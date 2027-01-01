@@ -25,6 +25,9 @@ export const DEFAULT_EXCLUDES = [
 	"*.bundle.js",
 ];
 
+/** The configuration cannot be read. The message is for the user: the CLI and MCP show it as it is. */
+export class ConfigError extends Error {}
+
 export function loadConfig(root: string): Config {
 	const config: Config = { exclude: [], maxFileSize: 512_000 };
 	const path = join(root, INDEX_DIR, "config.json");
@@ -35,7 +38,7 @@ export function loadConfig(root: string): Config {
 	} catch (error) {
 		// A link may lead to any file, and the parser's message quotes what it found there.
 		const linked = lstatSync(path).isSymbolicLink();
-		throw new Error(`invalid ${path}: ${linked ? "it is not valid JSON" : (error as Error).message}`);
+		throw new ConfigError(`invalid ${path}: ${linked ? "it is not valid JSON" : (error as Error).message}`);
 	}
 	if (typeof raw !== "object" || raw === null) return config;
 	const { exclude, maxFileSize } = raw as Record<string, unknown>;

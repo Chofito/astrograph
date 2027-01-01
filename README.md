@@ -67,7 +67,8 @@ Each result has the file, lines and headings, the lines that match and a citatio
 
 The other query commands re-sync changed files first. A symbol can be given as a name (`addItem`), a
 qualified name (`CartService.addItem`, `App\Cart::add`), `path:name` (`src/cart.ts:addItem`), or an
-id from previous output (`#123`). Run `astrograph <command> --help` for each command's options.
+id from previous output (`#123`). Run `astrograph <command> --help` (or `-h`) for each command's options.
+It does nothing else, also next to other options.
 
 | Command | |
 |---|---|

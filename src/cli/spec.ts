@@ -38,6 +38,7 @@ import {
 	validateSpecSource,
 } from "../spec";
 import {
+	asksForHelp,
 	booleanValue,
 	type CliContext,
 	CliError,
@@ -127,7 +128,7 @@ Options:
 
 export async function runSpec(args: string[], ctx: CliContext): Promise<CliRunResult> {
 	const [subcommand, ...rest] = args;
-	if (!subcommand || subcommand === "--help" || subcommand === "-h" || subcommand === "help") {
+	if (!subcommand || subcommand === "help" || (subcommand.startsWith("-") && asksForHelp(args))) {
 		return ok(SPEC_USAGE);
 	}
 	if (subcommand === "validate") {
@@ -149,7 +150,7 @@ export async function runSpec(args: string[], ctx: CliContext): Promise<CliRunRe
 }
 
 function runSpecValidate(args: string[], ctx: CliContext): CliRunResult {
-	const parsed = parseCommandArgs(args, { help: { type: "boolean", short: "h" } });
+	const parsed = parseCommandArgs(args);
 	if (booleanValue(parsed.values, "help")) return ok(VALIDATE_USAGE);
 
 	if (parsed.positionals.length === 0) {
@@ -176,7 +177,6 @@ function runSpecValidate(args: string[], ctx: CliContext): CliRunResult {
 
 function runSpecRender(args: string[], ctx: CliContext): CliRunResult {
 	const parsed = parseCommandArgs(args, {
-		help: { type: "boolean", short: "h" },
 		compare: { type: "string", multiple: true },
 	});
 	if (booleanValue(parsed.values, "help")) return ok(RENDER_USAGE);
@@ -238,7 +238,6 @@ function formatViewDifferences(differences: ViewDifference[], document: string, 
 
 async function runSpecBindings(args: string[], ctx: CliContext): Promise<CliRunResult> {
 	const parsed = parseCommandArgs(args, {
-		help: { type: "boolean", short: "h" },
 		bindings: { type: "string", short: "b" },
 		symbol: { type: "string", short: "s" },
 		path: { type: "string", short: "p" },
@@ -317,7 +316,6 @@ async function runSpecBindings(args: string[], ctx: CliContext): Promise<CliRunR
 
 function runSpecCheck(args: string[], ctx: CliContext): CliRunResult {
 	const parsed = parseCommandArgs(args, {
-		help: { type: "boolean", short: "h" },
 		evidence: { type: "string", short: "e" },
 		path: { type: "string", short: "p" },
 		"source-rev": { type: "string" },
@@ -391,7 +389,6 @@ function nameInside(root: string, file: string, error: string): string {
 
 async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunResult> {
 	const parsed = parseCommandArgs(args, {
-		help: { type: "boolean", short: "h" },
 		base: { type: "string" },
 		"base-dir": { type: "string" },
 		"base-spec": { type: "string" },

@@ -15,6 +15,18 @@ import { resolveCommand } from "./resolve-command";
 import type { AgentGuideLink, Location, McpEntry, Target } from "./target";
 import { ALL_TARGET_IDS, getTarget } from "./targets/all";
 
+const INSTALL_USAGE = `Usage: astrograph install [options]
+
+Register the MCP server and the agent guide with Claude Code, Cursor, Codex and
+opencode. Shows the plan and asks before it writes.
+
+Options:
+  -t, --target <ids>           Comma-separated agents: ${ALL_TARGET_IDS.join(", ")} (default: all)
+  -l, --location <where>       global (default) or local, for the current directory only
+      --command <command>      Command that the agents run (default: this binary)
+  -y, --yes                    Write without asking
+      --print-config <target>  Print the resulting configuration file of one agent and write nothing`;
+
 interface Plan {
 	target: Target;
 	path: string;
@@ -50,8 +62,8 @@ export async function runInstallCore(args: string[], ctx: CliContext, homeDir: s
 		command: { type: "string" },
 		yes: { type: "boolean", short: "y" },
 		"print-config": { type: "string" },
-		help: { type: "boolean", short: "h" },
 	});
+	if (booleanValue(parsed.values, "help")) return ok(INSTALL_USAGE);
 
 	const targetArg = stringValue(parsed.values, "target");
 	const targetIds = targetArg ? targetArg.split(",").map((s) => s.trim()) : ALL_TARGET_IDS;

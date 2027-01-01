@@ -12,6 +12,16 @@ import { confirm } from "./prompt";
 import type { AgentGuideLink, Location, Target } from "./target";
 import { ALL_TARGET_IDS, getTarget } from "./targets/all";
 
+const UNINSTALL_USAGE = `Usage: astrograph uninstall [options]
+
+Remove the MCP server and the agent guide from Claude Code, Cursor, Codex and
+opencode. Shows the plan and asks before it writes.
+
+Options:
+  -t, --target <ids>      Comma-separated agents: ${ALL_TARGET_IDS.join(", ")} (default: all)
+  -l, --location <where>  global (default) or local, for the current directory only
+  -y, --yes               Remove without asking`;
+
 interface Plan {
 	target: Target;
 	path: string;
@@ -37,8 +47,8 @@ export async function runUninstallCore(args: string[], ctx: CliContext, homeDir:
 		target: { type: "string", short: "t" },
 		location: { type: "string", short: "l" },
 		yes: { type: "boolean", short: "y" },
-		help: { type: "boolean", short: "h" },
 	});
+	if (booleanValue(parsed.values, "help")) return ok(UNINSTALL_USAGE);
 
 	const targetArg = stringValue(parsed.values, "target");
 	const targetIds = targetArg ? targetArg.split(",").map((s) => s.trim()) : ALL_TARGET_IDS;
