@@ -14,11 +14,11 @@ export interface ScannedFile {
 /**
  * Lists indexable files under `root`. Inside a git work tree, git decides what
  * is ignored (nested .gitignore, global excludes); elsewhere the root
- * .gitignore is applied by hand.
+ * .gitignore is applied by hand. `names` replaces both for a copy of a revision.
  */
-export function scanFiles(root: string, config: Config): ScannedFile[] {
+export function scanFiles(root: string, config: Config, names?: string[]): ScannedFile[] {
 	const filter = ignore().add(DEFAULT_EXCLUDES).add(config.exclude);
-	const candidates = gitFiles(root) ?? walk(root, filter);
+	const candidates = names ?? gitFiles(root) ?? walk(root, filter);
 	const files: ScannedFile[] = [];
 	for (const path of candidates) {
 		const lang = langForPath(path);
@@ -46,8 +46,10 @@ function gitFiles(root: string): string[] | undefined {
 }
 
 function walk(root: string, filter: Ignore): string[] {
-	const gitignore = join(root, ".gitignore");
-	if (existsSync(gitignore)) filter.add(readFileSync(gitignore, "utf8"));
+	const path = join(root, ".gitignore");
+	// Apart from `filter`: a negated pattern must not bring back what the defaults or the configuration exclude.
+	const gitignore = ignore().add(existsSync(path) ? readFileSync(path, "utf8") : "");
+	const skips = (rel: string) => filter.ignores(rel) || gitignore.ignores(rel);
 	const out: string[] = [];
 	const stack = [root];
 	while (stack.length > 0) {
@@ -63,8 +65,8 @@ function walk(root: string, filter: Ignore): string[] {
 			const abs = join(dir, entry.name);
 			const rel = relative(root, abs);
 			if (entry.isDirectory()) {
-				if (!filter.ignores(`${rel}/`)) stack.push(abs);
-			} else if (entry.isFile()) {
+				if (!skips(`${rel}/`)) stack.push(abs);
+			} else if (entry.isFile() && !skips(rel)) {
 				out.push(rel);
 			}
 		}

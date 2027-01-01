@@ -200,11 +200,11 @@ export function computeSourceRevision(projectDir: string): SourceRevisionInfo {
 		const relSubdir = relative(gitRoot, root).replace(/\\/g, "/");
 		const indexPrefix = relSubdir ? `${relSubdir}/${INDEX_DIR}` : INDEX_DIR;
 
-		const statusResult = Bun.spawnSync(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."], {
-			cwd: root,
-			stdout: "pipe",
-			stderr: "pipe",
-		});
+		// Without this option `git status` also writes the index of the repository.
+		const statusResult = Bun.spawnSync(
+			["git", "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."],
+			{ cwd: root, stdout: "pipe", stderr: "pipe" },
+		);
 
 		if (statusResult.exitCode === 0) {
 			const dirtyPaths = parsePorcelainZ(statusResult.stdout.toString("utf8")).filter(

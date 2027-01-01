@@ -10,6 +10,15 @@
   and headings, the lines that match and a citation of the whole passage. It works without an index
   and writes nothing. Documents that were not read are counted with the reason
   ([#48](https://github.com/Chofito/astrograph/issues/48)).
+- `spec review --base` no longer misses code removed from a tracked file that `.gitignore` matches or that
+  `export-ignore` leaves out of `git archive`. The baseline has every file that Git tracks in that
+  revision, under the rules of the project. A file that only one side indexes, for example because it
+  crossed `maxFileSize`, is not reported as removed or new: the first line says `1 FILE NOT COMPARED`
+  and the report names it. A moved file is also reported under its old name, with the callers that still use it. The review no longer
+  refreshes the Git index or runs Git hooks
+  ([#112](https://github.com/Chofito/astrograph/issues/112)).
+- Outside a Git repository, a negated pattern in `.gitignore` no longer brings back files that `exclude`
+  or the default excludes skip ([#112](https://github.com/Chofito/astrograph/issues/112)).
 - `spec review --base` indexes the baseline with the `exclude` and `maxFileSize` of the project's
   `.astrograph/config.json`, not with the defaults or a `config.json` committed in the baseline.
   Before, code that the project excludes was reported as removed

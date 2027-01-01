@@ -46,8 +46,7 @@ canonicalized spec JSON (`sha256:<hex>`). Source revisions use `git:<HEAD>` on a
 `git:<HEAD>+dirty:<16-hex>` when tracked/untracked files outside `.astrograph/` have uncommitted
 changes, or `tree:<sha256>` outside git — ensuring uncommitted edits invalidate prior observations.
 `astrograph spec review <spec-file>` compares an explicit baseline (`--base <ref>` read via
-`git ls-tree`/`git cat-file` and indexed from a `git archive` in a temp dir with the project's
-`config.json`, or `--base-dir <dir>`)
+`git ls-tree`/`git cat-file` and indexed from a checkout in a temp dir, or `--base-dir <dir>`)
 against the proposed revision, reusing `Graph.affected`, `resolveBindings` and `evaluateEvidence` to
 emit a token-budgeted report grouped by rule and operation without changing the checked-out branch. A valid baseline without the
 spec is compared as an empty one, and the report says that nothing in it is approved. Only a path
@@ -55,6 +54,12 @@ that is certainly not there counts as missing: `--base` lists every folder from 
 down with `git ls-tree`, and `--base-dir` lists the folder where the path ends. A link or submodule
 on the way (with `--base`), an unreadable file or a name that differs only in letter case is an error.
 A count that needs a missing index is reported as not computed, never as zero.
+The checkout for `--base` (`extractGitRefToTemp`) goes through an index file of its own. Git lists the files
+it tracks there, and `scan` applies the project's `config.json` to that list, so the `.gitignore` and
+`export-ignore` of the revision hide nothing. Links that leave the project are left out. A file that both revisions
+have and only one index holds (`findNotCompared`) is named in the report, and its symbols count neither
+as removed nor as new. Commands that would refresh the user's Git index work on a copy. A moved file
+is a changed file under both names.
 
 `rules` is a catalog tool over the same files (`spec/rules.ts`). It ranks (rule, operation) pairs by
 their worst case outcome and prints summaries. Cases, logs and code are separate views, split into

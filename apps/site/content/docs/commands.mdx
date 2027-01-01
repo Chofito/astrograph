@@ -162,6 +162,12 @@ itself. An index in a parent directory is not used. Without one, the first line 
 callers cannot be found. With only `--base-spec`, nothing says which code changed: the first line says
 `CHANGED AND REMOVED CODE NOT CHECKED`, and callers and tests cover the bound operations only.
 
+`--base` reads every file that Git tracks in that revision, under the `exclude` and `maxFileSize` of the
+project. `1 FILE NOT COMPARED` in the first line means that only one side could index a file that both have.
+It may have crossed `maxFileSize`, be ignored now, or be a link that leaves the project. The report names it, and
+its symbols count neither as removed nor as new: review that file by hand. A moved file appears under its old
+name too, with the callers that still use it.
+
 If the baseline does not have the spec, the report starts with `NO APPROVED BASELINE`, the number of
 new cases and the path it looked for. Every case is then a proposal: `passing on a proposed
 expectation` means that the code does what the new spec says, not that someone approved it. Baseline

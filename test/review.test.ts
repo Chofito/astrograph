@@ -1,13 +1,16 @@
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import {
 	chmodSync,
+	type Dirent,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
+	readFileSync,
 	renameSync,
 	rmSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -792,8 +795,16 @@ describe("change review — project in a subdirectory of the repository", () => 
 			writeFileSync(join(root, "src/año.ts"), "export const d = 4;\n");
 			if (project) writeFileSync(join(repo, "outside.ts"), "export const e = 5;\n");
 
+			// The moved file counts under both names: whoever still uses the old one is affected.
 			expect(listGitChangedFiles(root, "HEAD")).toEqual(
-				["src/año.ts", "src/después.ts", "src/nueva sala.ts", "src/reunión.ts", "src/two words.ts"].sort(),
+				[
+					"src/año.ts",
+					"src/before.ts",
+					"src/después.ts",
+					"src/nueva sala.ts",
+					"src/reunión.ts",
+					"src/two words.ts",
+				].sort(),
 			);
 		});
 	}
@@ -1550,5 +1561,253 @@ describe("change review — the index configuration of the project", () => {
 		const error = await removedSymbols({ config: linkTo("token.json") }).catch((e: Error) => e);
 		expect(String(error)).toContain("config.json: it is not valid JSON");
 		expect(String(error)).not.toContain("secret");
+	});
+});
+
+describe("change review — both sides index the same files", () => {
+	const spec = "specs/rooms.yaml";
+	const A = "export function kept() {}\nexport function gone() {}\n";
+	const withoutGone = "export function kept() {}\n";
+	const big = `// ${"x".repeat(600_000)}\n`;
+
+	type Files = Record<string, string>;
+	function write(dir: string, files: Files) {
+		for (const [rel, content] of Object.entries(files)) {
+			mkdirSync(dirname(join(dir, rel)), { recursive: true });
+			writeFileSync(join(dir, rel), content);
+		}
+	}
+
+	async function review(root: string, ...rest: string[]) {
+		const res = await runSpec(["review", spec, "--base", "main", "--scope", "src", ...rest], { cwd: root });
+		expect(res.stderr).toBe("");
+		expect(res.exitCode).toBe(0);
+		const out = Bun.stripANSI(res.stdout);
+		const listed = (kind: string) => [...out.matchAll(new RegExp(`\\[${kind}\\] (\\S+)`, "g"))].map((m) => m[1]);
+		return {
+			out,
+			first: out.split("\n")[0]?.split(" — ")[1],
+			removed: listed("removed-symbol"),
+			unmapped: listed("unmapped-entry"),
+		};
+	}
+
+	for (const project of ["", "packages/app"]) {
+		/** A repository with `base` committed, and `change` made to the working tree of the indexed project. */
+		const create = (base: Files, change: (root: string) => void, config?: object) => {
+			const repo = createProjectDir("same-files", {});
+			const root = join(repo, project);
+			write(root, { [spec]: BASELINE_SPEC, "src/b.ts": "export function b() {}\n", ...base });
+			runGit(repo, ["init", "-q", "-b", "main"]);
+			runGit(repo, ["add", "-A", "-f"]);
+			runGit(repo, ["commit", "-q", "-m", "base"]);
+			write(root, { ".astrograph/config.json": JSON.stringify(config ?? {}) });
+			change(root);
+			return { repo, root };
+		};
+
+		describe(project || "repository root", () => {
+			test("a tracked file that .gitignore matches", async () => {
+				const { root } = create({ ".gitignore": "gen/\n", "src/gen/a.ts": A }, (dir) =>
+					write(dir, { "src/gen/a.ts": withoutGone }),
+				);
+				const res = await review(root);
+				expect(res.first).toBe("DRIFT DETECTED (1 warning)");
+				expect(res.removed).toEqual(["src/gen/a.ts:gone"]);
+			});
+
+			test("a file with export-ignore", async () => {
+				const { root } = create({ ".gitattributes": "src/lib export-ignore\n", "src/lib/a.ts": A }, (dir) =>
+					write(dir, { "src/lib/a.ts": withoutGone }),
+				);
+				expect((await review(root)).removed).toEqual(["src/lib/a.ts:gone"]);
+			});
+
+			test("a file that grows past maxFileSize is not compared", async () => {
+				const { root } = create({ "src/a.ts": A }, (dir) => write(dir, { "src/a.ts": withoutGone + big }));
+				const res = await review(root);
+				expect(res.first).toBe("1 FILE NOT COMPARED, no drift in what was checked");
+				expect(res.out).toContain("  not compared: src/a.ts (");
+				expect(res.removed).toEqual([]);
+				expect(res.out).toContain("0 removed baseline symbol(s)");
+			});
+
+			test("a binding to a file that is not compared is not broken", async () => {
+				const bindings = "specs/rooms.bindings.yaml";
+				const symbols = BASELINE_BINDINGS.replace("booking.ts:createBooking", "a.ts:kept").replace(
+					"booking.ts:BookingService.uniqueRescheduleSlot",
+					"b.ts:missing",
+				);
+				const { root } = create({ "src/a.ts": A, [bindings]: symbols }, (dir) => write(dir, { "src/a.ts": A + big }));
+				const res = await review(root, "--bindings", bindings);
+				expect(res.out).toContain("bindings & scope: 1 broken · 0 removed");
+				expect(res.out).toContain("[unresolved-binding] src/a.ts:kept — its file was not compared");
+				expect(res.out).toContain("[missing-binding] src/b.ts:missing");
+			});
+
+			test("a file that is not compared does not hide another broken entry of the same operation", async () => {
+				const bindings = "specs/rooms.bindings.yaml";
+				const symbols = [
+					"version: 1",
+					"bindings:",
+					"  - operation: rooms.create",
+					"    symbol: src/a.ts:kept",
+					"  - operation: rooms.create",
+					"    symbol: src/b.ts:missing",
+					"",
+				].join("\n");
+				const { root } = create({ "src/a.ts": A, [bindings]: symbols }, (dir) => write(dir, { "src/a.ts": A + big }));
+				const res = await review(root, "--bindings", bindings);
+				expect(res.out).toContain("bindings & scope: 1 broken · 0 removed");
+				expect(res.out).toContain("[unresolved-binding] src/a.ts:kept — its file was not compared");
+				expect(res.out).toContain("[missing-binding] src/b.ts:missing");
+			});
+
+			test("more than five files that are not compared are all listed", async () => {
+				const names = [1, 2, 3, 4, 5, 6, 7].map((n) => `src/a${n}.ts`);
+				const { root } = create(Object.fromEntries(names.map((name) => [name, A])), (dir) =>
+					write(dir, Object.fromEntries(names.map((name) => [name, A + big]))),
+				);
+				const res = await review(root);
+				expect(res.first).toBe("7 FILES NOT COMPARED, no drift in what was checked");
+				expect(res.out).toContain("src/a5.ts and 2 more, listed at the end (");
+				expect(res.out).toContain(`Files not compared:\n${names.map((name) => `  - ${name}`).join("\n")}\n`);
+			});
+
+			test("a file that shrinks below maxFileSize is not compared", async () => {
+				const { root } = create({ "src/a.ts": A + big, "src/c.ts": A }, (dir) =>
+					write(dir, { "src/a.ts": withoutGone, "src/c.ts": withoutGone, "src/new.ts": withoutGone }),
+				);
+				const res = await review(root);
+				expect(res.first).toBe("DRIFT DETECTED (2 warnings), 1 FILE NOT COMPARED");
+				expect(res.out).toContain("  not compared: src/a.ts (");
+				expect(res.removed).toEqual(["src/c.ts:gone"]);
+				expect(res.unmapped).toEqual(["src/new.ts:kept"]);
+			});
+
+			test("a file that Git stops tracking and ignores is not compared", async () => {
+				const { root } = create({ "src/gen/a.ts": A }, (dir) => {
+					write(dir, { ".gitignore": "gen/\n" });
+					runGit(dir, ["rm", "-q", "--cached", "src/gen/a.ts"]);
+				});
+				const res = await review(root);
+				expect(res.first).toBe("1 FILE NOT COMPARED, no drift in what was checked");
+				expect(res.removed).toEqual([]);
+			});
+
+			test("a negated .gitignore pattern does not cancel the excludes", async () => {
+				const ignored = "!src/foo.min.js\n!src/gen/\n!src/gen/a.ts\n";
+				const { root } = create(
+					{ ".gitignore": ignored, "src/foo.min.js": A, "src/gen/a.ts": A },
+					(dir) => write(dir, { "src/foo.min.js": withoutGone, "src/gen/a.ts": withoutGone }),
+					{ exclude: ["src/gen/"] },
+				);
+				const res = await review(root);
+				expect(res.first).toBe("NO DRIFT DETECTED");
+				expect(res.removed).toEqual([]);
+			});
+
+			test("a tracked symbolic link counts on both sides", async () => {
+				const { root } = create({ "src/a.ts": A }, () => {});
+				symlinkSync("a.ts", join(root, "src/link.ts"));
+				runGit(root, ["add", "-A"]);
+				runGit(root, ["commit", "-q", "-m", "link"]);
+				write(root, { "src/a.ts": withoutGone });
+				const res = await review(root);
+				expect(res.removed).toEqual(["src/a.ts:gone", "src/link.ts:gone"]);
+				expect(res.unmapped).toEqual([]);
+			});
+
+			test("a symbolic link that leaves the project is not compared", async () => {
+				const { repo, root } = create({ "src/a.ts": A }, () => {});
+				const outside = createProjectDir("same-files-outside", { "x.ts": A });
+				symlinkSync(join(outside, "x.ts"), join(root, "src/link.ts"));
+				runGit(repo, ["add", "-A"]);
+				runGit(repo, ["commit", "-q", "-m", "link"]);
+				const res = await review(root);
+				expect(res.first).toBe("1 FILE NOT COMPARED, no drift in what was checked");
+				expect(res.out).toContain("not compared: src/link.ts (");
+				expect(res.unmapped).toEqual([]);
+			});
+
+			test("deleted and moved files are still reported", async () => {
+				const base = {
+					".gitignore": "gen/\n",
+					"src/gen/a.ts": A,
+					"src/move/m.ts": withoutGone,
+					"src/case.ts": withoutGone,
+				};
+				const { root } = create(base, (dir) => {
+					rmSync(join(dir, "src/gen/a.ts"));
+					runGit(dir, ["mv", "src/move/m.ts", "src/moved.ts"]);
+					runGit(dir, ["mv", "src/case.ts", "src/Case.ts"]);
+					// The old folder now leads to the new place: the old path still opens, but the file moved.
+					rmSync(join(dir, "src/move"), { recursive: true, force: true });
+					mkdirSync(join(dir, "src/new"));
+					writeFileSync(join(dir, "src/new/m.ts"), withoutGone);
+					symlinkSync("new", join(dir, "src/move"));
+				});
+				const res = await review(root);
+				expect(res.removed).toEqual([
+					"src/case.ts:kept",
+					"src/gen/a.ts:kept",
+					"src/gen/a.ts:gone",
+					"src/move/m.ts:kept",
+				]);
+				expect(res.unmapped).toEqual(["src/Case.ts:kept", "src/moved.ts:kept", "src/new/m.ts:kept"]);
+				expect(res.out).not.toContain("NOT COMPARED");
+			});
+
+			test("a folder renamed only in letter case is reported as moved", async () => {
+				const { root } = create({ "src/lib/a.ts": withoutGone }, (dir) => {
+					runGit(dir, ["mv", "src/lib", "src/tmp"]);
+					runGit(dir, ["mv", "src/tmp", "src/Lib"]);
+				});
+				const res = await review(root);
+				expect(res.removed).toEqual(["src/lib/a.ts:kept"]);
+				expect(res.unmapped).toEqual(["src/Lib/a.ts:kept"]);
+				expect(res.out).not.toContain("NOT COMPARED");
+			});
+
+			test("an edit that keeps the size and the time of the file is seen", async () => {
+				const time = new Date("2026-01-01T00:00:00Z");
+				const { repo, root } = create({ "src/a.ts": A }, (dir) => {
+					utimesSync(join(dir, "src/a.ts"), time, time);
+					runGit(dir, ["add", "src/a.ts"]);
+					write(dir, { "src/a.ts": A.replace("gone", "here") });
+					utimesSync(join(dir, "src/a.ts"), time, time);
+				});
+				// As when Git wrote its index in the same instant: only the time of the index tells it to read the file.
+				utimesSync(join(repo, ".git/index"), time, time);
+				expect((await review(root)).removed).toEqual(["src/a.ts:gone"]);
+			});
+
+			test("nothing is written to the project or its Git folder", async () => {
+				const { repo, root } = create({ "src/a.ts": A }, (dir) => write(dir, { "src/a.ts": withoutGone }));
+				runGit(repo, ["config", "core.splitIndex", "true"]);
+				write(repo, { ".git/hooks/post-index-change": "#!/bin/sh\ntouch hook-ran\n" });
+				chmodSync(join(repo, ".git/hooks/post-index-change"), 0o755);
+				const snapshot = () =>
+					(readdirSync(repo, { recursive: true, withFileTypes: true }) as Dirent[])
+						.filter((entry) => entry.isFile() && !entry.name.startsWith("graph.db"))
+						.map((entry) => join(entry.parentPath, entry.name))
+						.map((path) => `${path} ${Bun.hash(readFileSync(path))}`)
+						.sort();
+				const before = snapshot();
+				expect((await review(root)).removed).toEqual(["src/a.ts:gone"]);
+				expect(snapshot()).toEqual(before);
+			});
+		});
+	}
+
+	test("a project that the change adds has no baseline files", async () => {
+		const repo = createProjectDir("same-files-new", { "README.md": "" });
+		runGit(repo, ["init", "-q", "-b", "main"]);
+		runGit(repo, ["add", "-A"]);
+		runGit(repo, ["commit", "-q", "-m", "base"]);
+		const root = join(repo, "packages/new");
+		write(root, { [spec]: BASELINE_SPEC, "src/a.ts": A, ".astrograph/config.json": "{}" });
+		const res = await review(root);
+		expect(res.unmapped).toEqual(["src/a.ts:kept", "src/a.ts:gone"]);
 	});
 });

@@ -1,6 +1,18 @@
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	utimesSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AffectedResult, Graph, Resolution, SymbolInfo } from "../core";
 import { INDEX_DIR } from "../core/config";
 import { Out } from "../format";
@@ -41,6 +53,8 @@ export interface ChangeReviewInput {
 	baseline: BaselineSnapshot;
 	proposed: ProposedSnapshot;
 	changedFiles?: string[];
+	/** Files that one of the two indexes skipped: nothing in them counts as removed, added or broken. */
+	notCompared?: string[];
 	/** Declared scope file paths or directory prefixes for detecting new unmapped entry points. */
 	declaredScope?: string[];
 	/** Explicit doc/decision pointers (e.g. DECISIONS.md, docs/rules.md). */
@@ -173,6 +187,8 @@ export interface ChangeReviewReport {
 	proposedLabel: string;
 	/** What was missing to check the code: the counts that need it were not computed. */
 	unchecked?: "no-project-index" | "no-changed-files" | "no-baseline-index";
+	/** Files that only one of the two indexes has although both revisions have them. */
+	notCompared: string[];
 	/** Set when the baseline has no spec, so nothing in this report is approved. */
 	missingBaseline?: { specFile: string; bindings?: string };
 	baselineSpecRevision?: string;
@@ -307,6 +323,7 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 	const depth = input.depth ?? 3;
 	const changedFiles = [...new Set((input.changedFiles ?? []).map(normalizePath).filter(Boolean))].sort();
 	const changedSet = new Set(changedFiles);
+	const notCompared = new Set(input.notCompared);
 
 	const baselineSpec: SpecDocument = baseline.spec ?? { version: 1, operations: [], rules: [] };
 	const proposedSpecRev = computeSpecRevision(proposed.spec);
@@ -423,7 +440,7 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 	if (proposed.graph && declaredScope.length > 0) {
 		for (const file of proposed.graph.files()) {
 			const scopeMatch = matchesScope(file.path, declaredScope);
-			if (!scopeMatch) continue;
+			if (!scopeMatch || notCompared.has(file.path)) continue;
 			const syms = proposed.graph.fileSymbols(file.path);
 			const byId = new Map(syms.map((s) => [s.id, s]));
 			for (const sym of syms) {
@@ -467,6 +484,7 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 		}
 
 		for (const filePath of [...filesToInspect].sort()) {
+			if (notCompared.has(filePath)) continue;
 			const baseSyms = baseline.graph.fileSymbols(filePath);
 			if (baseSyms.length === 0) continue;
 			const byId = new Map(baseSyms.map((s) => [s.id, s]));
@@ -586,7 +604,11 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 				} else {
 					bindingStatus = "planned";
 				}
-			} else if (!proposed.graph) {
+			} else if (
+				!proposed.graph ||
+				(propBinding.status === "missing" &&
+					propBinding.entries.every((e) => e.status === "bound" || isIn(notCompared, e.target)))
+			) {
 				bindingStatus = "unresolved-binding";
 			} else if (propBinding.status === "missing") {
 				bindingStatus = "missing-binding";
@@ -997,6 +1019,7 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 				: baseline.graph
 					? undefined
 					: "no-baseline-index",
+		notCompared: [...notCompared],
 		missingBaseline: baseline.spec
 			? undefined
 			: {
@@ -1021,6 +1044,11 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 		unchangedCallers,
 		docs,
 	};
+}
+
+/** Whether a binding target (`path:symbol`) is in one of `files`. */
+function isIn(files: Iterable<string>, target: string): boolean {
+	return [...files].some((path) => target.startsWith(`${path}:`));
 }
 
 const NOT_CHECKED: Record<NonNullable<ChangeReviewReport["unchecked"]>, string> = {
@@ -1055,8 +1083,10 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 	const c = report.counts;
 	const missing = report.missingBaseline;
 	const warnings = `(${c.driftWarnings} warning${c.driftWarnings === 1 ? "" : "s"})`;
-	const { unchecked } = report;
-	const notChecked = unchecked && NOT_CHECKED[unchecked];
+	const { unchecked, notCompared } = report;
+	const notChecked = unchecked
+		? NOT_CHECKED[unchecked]
+		: notCompared.length > 0 && `${notCompared.length} FILE${notCompared.length === 1 ? "" : "S"} NOT COMPARED`;
 	const found = missing
 		? `NO APPROVED BASELINE, ${c.addedCases} new case${c.addedCases === 1 ? "" : "s"}${report.hasDrift ? ` ${warnings}` : ""}`
 		: report.hasDrift
@@ -1068,7 +1098,8 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 			? `${found}, ${notChecked}`
 			: `${notChecked}, no drift in what was checked`
 		: (found ?? "NO DRIFT DETECTED");
-	const unresolved = report.rules.some((r) => r.operations.some((o) => o.bindingStatus === "unresolved-binding"));
+	const unresolved =
+		unchecked && report.rules.some((r) => r.operations.some((o) => o.bindingStatus === "unresolved-binding"));
 	const broken = unresolved ? "broken bindings not computed" : `${c.missingOrBrokenBindings} broken`;
 	const unmapped =
 		unchecked === "no-project-index" || unchecked === "no-changed-files"
@@ -1081,6 +1112,12 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 			`  no spec at ${missing.specFile}: every rule and case below is proposed, none is approved. If the spec is not new, check that path.`,
 		);
 		if (missing.bindings) out.add(`  baseline bindings: ${missing.bindings}`);
+	}
+	if (notCompared.length > 0) {
+		const more = notCompared.length > 5 ? ` and ${notCompared.length - 5} more, listed at the end` : "";
+		out.add(
+			`  not compared: ${notCompared.slice(0, 5).join(", ")}${more} (skipped in one revision, for example by maxFileSize, .gitignore or a link out of the project; their symbols count neither as removed nor as new)`,
+		);
 	}
 	out.add(
 		`  spec drift: ${c.changedExpectations} changed · ${c.removedBaselineCases} removed baseline · ${c.addedCases} added · ${c.plannedCases} planned`,
@@ -1120,7 +1157,10 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 			} else if (op.bindingStatus !== "planned") {
 				for (const entry of op.entries) {
 					if (entry.status !== "bound") {
-						lines.push(`    [${op.bindingStatus}] ${entry.target}${entry.reason ? ` — ${entry.reason}` : ""}`);
+						const skipped = isIn(notCompared, entry.target);
+						const status = skipped ? "unresolved-binding" : op.bindingStatus;
+						const reason = skipped ? "its file was not compared" : entry.reason;
+						lines.push(`    [${status}] ${entry.target}${reason ? ` — ${reason}` : ""}`);
 						for (const cand of entry.candidates.slice(0, 3)) {
 							lines.push(`      candidate: ${cand.path}:${cand.qualifiedName} (${cand.path}:${cand.startLine})`);
 						}
@@ -1226,6 +1266,10 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 			lines.push(`  - ${d.path} (${d.reason})`);
 		}
 		blocks.push(lines.join("\n"));
+	}
+
+	if (notCompared.length > 5) {
+		blocks.push(["", "Files not compared:", ...notCompared.map((path) => `  - ${path}`)].join("\n"));
 	}
 
 	let omitted = 0;
@@ -1390,27 +1434,49 @@ export class ReviewBaselineError extends Error {
 	}
 }
 
-function runGit(cwd: string, args: string[]): string {
-	const res = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+function runGit(cwd: string, args: string[], env = process.env): string {
+	const res = Bun.spawnSync(["git", ...args], { cwd, env, stdout: "pipe", stderr: "pipe" });
 	if (res.exitCode !== 0) throw new ReviewBaselineError(res.stderr.toString("utf8").trim());
 	return res.stdout.toString("utf8");
 }
 
 /**
+ * Git, for a command that writes the index in `indexFile`. Without these options it could also run a hook, start a
+ * daemon or leave a file in the Git folder.
+ */
+function runGitOnIndex(cwd: string, indexFile: string, args: string[]): string {
+	const options = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.splitIndex=false"];
+	return runGit(cwd, ["--no-optional-locks", ...options.flatMap((option) => ["-c", option]), ...args], {
+		...process.env,
+		GIT_INDEX_FILE: indexFile,
+	});
+}
+
+/**
  * Read-only git helper: lists files changed between `baseRef` and the current working tree (never switches branches).
- * Names are relative to `projectDir`, which may be a subdirectory of the repository; changes outside it are left out.
+ * A moved file counts under both names. Names are relative to `projectDir`, which may be a subdirectory of the repository; changes outside it are left out.
  */
 export function listGitChangedFiles(projectDir: string, baseRef: string): string[] {
 	const root = resolve(projectDir);
-	const diff = Bun.spawnSync(["git", "diff", "--name-only", "--relative", "-z", "--end-of-options", baseRef, "--"], {
-		cwd: root,
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	if (diff.exitCode !== 0) {
-		throw new ReviewBaselineError(`git diff against "${baseRef}" failed: ${diff.stderr.toString("utf8").trim()}`);
+	const names: string[] = [];
+	const temp = mkdtempSync(join(tmpdir(), "astrograph-review-index-"));
+	try {
+		// `git diff` refreshes the index whatever the options, so it gets a copy.
+		const index = resolve(realpathSync(root), runGit(root, ["rev-parse", "--git-path", "index"]).replace(/\n$/, ""));
+		const copy = join(temp, "index");
+		if (existsSync(index)) {
+			copyFileSync(index, copy);
+			// Git compares this time with that of each file to know which ones it has to read.
+			const { atime, mtime } = statSync(index);
+			utimesSync(copy, atime, mtime);
+		}
+		const diff = ["diff", "--name-only", "--no-renames", "--relative", "-z", "--end-of-options", baseRef, "--"];
+		names.push(...runGitOnIndex(root, copy, diff).split("\0"));
+	} catch (error) {
+		throw new ReviewBaselineError(`git diff against "${baseRef}" failed: ${(error as Error).message}`);
+	} finally {
+		rmSync(temp, { recursive: true, force: true });
 	}
-	const names = diff.stdout.toString("utf8").split("\0");
 
 	const untracked = Bun.spawnSync(["git", "ls-files", "--others", "--exclude-standard", "-z"], {
 		cwd: root,
@@ -1523,43 +1589,80 @@ export function resolveGitCommit(cwd: string, ref: string): string {
 	}
 }
 
+/** A copy of the project at a Git revision, in a temporary folder. */
+export interface ExtractedRevision {
+	dir: string;
+	revision: string;
+	/** What Git tracks there, without the links that lead out of the copy. */
+	files: string[];
+	/** The same, with those links. */
+	tracked: Set<string>;
+	/** Tracked links to files of the copy, with their targets. */
+	links: { path: string; target: string }[];
+	cleanup: () => void;
+}
+
 /**
- * Read-only git helper: exports `baseRef` into an isolated temp directory via `git archive | tar`
- * so Astrograph can index the baseline without ever touching the checked-out branch or working tree.
+ * Read-only git helper: checks `baseRef` out into an isolated temp directory, through an index of its own, so
+ * Astrograph can index the baseline without touching the checked-out branch, the working tree or the Git folder.
+ * Unlike `git archive` it leaves no tracked file out, and Git itself says which files those are.
  */
-export function extractGitRefToTemp(
-	projectDir: string,
-	baseRef: string,
-): { dir: string; revision: string; cleanup: () => void } {
+export function extractGitRefToTemp(projectDir: string, baseRef: string): ExtractedRevision {
 	const root = resolve(projectDir);
 	const sha = resolveGitCommit(root, baseRef);
-	const tempDir = mkdtempSync(join(tmpdir(), "astrograph-review-base-"));
+	const temp = realpathSync(mkdtempSync(join(tmpdir(), "astrograph-review-base-")));
+	const cleanup = () => rmSync(temp, { recursive: true, force: true });
 	try {
-		const archive = Bun.spawnSync(["git", "archive", "--format=tar", sha], {
-			cwd: root,
-			stdout: "pipe",
-			stderr: "pipe",
-		});
-		if (archive.exitCode !== 0) {
-			throw new ReviewBaselineError(`git archive failed for "${baseRef}": ${archive.stderr.toString("utf8").trim()}`);
+		const git = (...args: string[]) => runGitOnIndex(root, join(temp, "index"), args);
+		git("read-tree", sha);
+		// Only the files below `root`, which keep their path from the root of the repository.
+		git("checkout-index", "--all", "--force", `--prefix=${join(temp, "tree")}/`);
+		const dir = join(temp, "tree", git("rev-parse", "--show-prefix").replace(/\n$/, ""));
+		mkdirSync(dir, { recursive: true });
+
+		const tracked = new Set<string>();
+		const files: string[] = [];
+		const links: ExtractedRevision["links"] = [];
+		for (const line of git("ls-files", "-z", "--stage").split("\0")) {
+			if (!line) continue;
+			const path = line.slice(line.indexOf("\t") + 1);
+			tracked.add(path);
+			if (line.startsWith("120000")) {
+				const target = existsSync(join(dir, path)) ? relative(dir, realpathSync(join(dir, path))) : "..";
+				if (target.startsWith("..") || isAbsolute(target)) continue;
+				links.push({ path, target: target.split(sep).join("/") });
+			}
+			files.push(path);
 		}
-		const tar = Bun.spawnSync(["tar", "-xf", "-", "-C", tempDir], {
-			stdin: archive.stdout,
-			stdout: "pipe",
-			stderr: "pipe",
-		});
-		if (tar.exitCode !== 0) {
-			throw new ReviewBaselineError(`failed to extract baseline archive: ${tar.stderr.toString("utf8").trim()}`);
-		}
-		return {
-			dir: tempDir,
-			revision: `git:${sha}`,
-			cleanup: () => {
-				if (existsSync(tempDir)) rmSync(tempDir, { recursive: true, force: true });
-			},
-		};
+		return { dir, revision: `git:${sha}`, files, tracked, links, cleanup };
 	} catch (error) {
-		rmSync(tempDir, { recursive: true, force: true });
-		throw error;
+		cleanup();
+		throw new ReviewBaselineError(`cannot extract "${baseRef}": ${(error as Error).message}`);
 	}
+}
+
+/**
+ * Files that only one index has although both revisions have the file: one side skipped it, for its size or because
+ * Git ignores it there. Their symbols were neither removed nor added.
+ */
+export function findNotCompared(projectDir: string, project: Graph, baseline: Graph, tracked: Set<string>): string[] {
+	const root = realpathSync(projectDir);
+	const [inProject, inBaseline] = [project, baseline].map((graph) => new Set(graph.files().map((f) => f.path)));
+	return [
+		...[...(inBaseline ?? [])].filter((path) => !inProject?.has(path) && isFileAt(root, path)),
+		...[...(inProject ?? [])].filter((path) => !inBaseline?.has(path) && tracked.has(path)),
+	].sort();
+}
+
+/** Whether `root` has a file with exactly this name, and not one that a link or a disk that ignores case leads to. */
+function isFileAt(root: string, path: string): boolean {
+	const same = (a: string, b: string) => a.normalize("NFC") === b.normalize("NFC");
+	const file = join(root, path);
+	const folder = dirname(file);
+	return (
+		existsSync(file) &&
+		statSync(file).isFile() &&
+		same(realpathSync(folder), folder) &&
+		readdirSync(folder).some((name) => same(name, basename(file)))
+	);
 }

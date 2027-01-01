@@ -56,6 +56,7 @@ export {
 	diffDirectoryFiles,
 	extractGitRefToTemp,
 	findBaselineFile,
+	findNotCompared,
 	formatChangeReview,
 	listGitChangedFiles,
 	type OperationReview,
