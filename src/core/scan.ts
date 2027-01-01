@@ -35,12 +35,18 @@ export function scanFiles(root: string, config: Config, names?: string[]): Scann
 	return files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
+/** The names that `config` and their extension let into an index, whatever is on disk. */
+export function indexableNames(names: string[], config: Config): string[] {
+	const filter = ignore().add(DEFAULT_EXCLUDES).add(config.exclude);
+	return names.filter((path) => langForPath(path) && !filter.ignores(path));
+}
+
 function gitFiles(root: string): string[] | undefined {
-	const result = Bun.spawnSync(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
-		cwd: root,
-		stdout: "pipe",
-		stderr: "ignore",
-	});
+	// `core.fsmonitor` can name a program of the repository, and indexing never runs one.
+	const result = Bun.spawnSync(
+		["git", "-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+		{ cwd: root, stdout: "pipe", stderr: "ignore" },
+	);
 	if (result.exitCode !== 0) return undefined;
 	return result.stdout.toString().split("\0").filter(Boolean);
 }

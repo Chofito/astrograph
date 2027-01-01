@@ -1672,6 +1672,60 @@ describe("change review — both sides index the same files", () => {
 				expect(res.out).toContain("[missing-binding] src/b.ts:missing");
 			});
 
+			describe("bindings", () => {
+				const bindings = "specs/rooms.bindings.yaml";
+				/** Reviews `change` with every target bound to one operation. Gives the counts and the line of each entry. */
+				const entries = async (targets: string[], base: Files, change: Files) => {
+					const symbols = targets.map((target) => `  - operation: rooms.create\n    symbol: ${target}\n`).join("");
+					const { root } = create({ [bindings]: `version: 1\nbindings:\n${symbols}`, ...base }, (dir) =>
+						write(dir, change),
+					);
+					const { out } = await review(root, "--bindings", bindings);
+					return {
+						broken: out.match(/bindings & scope: (.*?) · /)?.[1],
+						operation: out.match(/operation rooms\.create \[(.*?)\]/)?.[1],
+						lines: [...out.matchAll(/^ {4}\[(\S+-binding)\] (\S+)/gm)].map((m) => `${m[1]} ${m[2]}`),
+					};
+				};
+				const dup = { "src/x/c.ts": "export function dup() {}\n", "src/y/c.ts": "export function dup() {}\n" };
+
+				test("a symbol missing from a file that shrinks below maxFileSize is broken", async () => {
+					const res = await entries(["src/a.ts:gone"], { "src/a.ts": A + big }, { "src/a.ts": withoutGone });
+					expect(res).toEqual({
+						broken: "1 broken",
+						operation: "missing-binding",
+						lines: ["missing-binding src/a.ts:gone"],
+					});
+				});
+
+				test("a target written with ./ is the same file", async () => {
+					const res = await entries(["./src/a.ts:kept"], { "src/a.ts": A }, { "src/a.ts": A + big });
+					expect(res).toEqual({
+						broken: "broken bindings not computed",
+						operation: "unresolved-binding",
+						lines: ["unresolved-binding ./src/a.ts:kept"],
+					});
+				});
+
+				test("an ambiguous entry stays broken beside one that was not compared", async () => {
+					const res = await entries(["src/a.ts:kept", "c.ts:dup"], { "src/a.ts": A, ...dup }, { "src/a.ts": A + big });
+					expect(res).toEqual({
+						broken: "1 broken",
+						operation: "ambiguous-binding",
+						lines: ["unresolved-binding src/a.ts:kept", "ambiguous-binding c.ts:dup"],
+					});
+				});
+
+				test("missing and ambiguous entries keep their own state", async () => {
+					const res = await entries(["src/b.ts:missing", "c.ts:dup"], dup, {});
+					expect(res).toEqual({
+						broken: "1 broken",
+						operation: "missing-binding",
+						lines: ["missing-binding src/b.ts:missing", "ambiguous-binding c.ts:dup"],
+					});
+				});
+			});
+
 			test("more than five files that are not compared are all listed", async () => {
 				const names = [1, 2, 3, 4, 5, 6, 7].map((n) => `src/a${n}.ts`);
 				const { root } = create(Object.fromEntries(names.map((name) => [name, A])), (dir) =>
@@ -1739,6 +1793,63 @@ describe("change review — both sides index the same files", () => {
 				expect(res.unmapped).toEqual([]);
 			});
 
+			test("a deleted link that left the project is not compared", async () => {
+				const { repo, root } = create({ "src/a.ts": A }, () => {}, { exclude: ["src/skipped.ts"] });
+				const outside = createProjectDir("same-files-outside", { "x.ts": A });
+				for (const name of ["link.ts", "skipped.ts", "notes.txt"]) {
+					symlinkSync(join(outside, "x.ts"), join(root, "src", name));
+				}
+				runGit(repo, ["add", "-A"]);
+				runGit(repo, ["commit", "-q", "-m", "link"]);
+				for (const name of ["link.ts", "skipped.ts", "notes.txt"]) rmSync(join(root, "src", name));
+				const res = await review(root);
+				expect(res.first).toBe("1 FILE NOT COMPARED, no drift in what was checked");
+				expect(res.out).toContain("not compared: src/link.ts (");
+
+				// The file is gone, so what was bound to it is broken, although nobody knows which symbols it had.
+				const bindings = "specs/rooms.bindings.yaml";
+				write(root, {
+					[bindings]: "version: 1\nbindings:\n  - operation: rooms.create\n    symbol: src/link.ts:kept\n",
+				});
+				const bound = await review(root, "--bindings", bindings);
+				expect(bound.out).toContain("bindings & scope: 1 broken");
+				expect(bound.out).toContain("[missing-binding] src/link.ts:kept");
+			});
+
+			test("a link to a file whose name starts with two dots counts on both sides", async () => {
+				const { root } = create({ "..foo.ts": A }, () => {});
+				symlinkSync("../..foo.ts", join(root, "src/link.ts"));
+				runGit(root, ["add", "-A"]);
+				runGit(root, ["commit", "-q", "-m", "link"]);
+				write(root, { "..foo.ts": withoutGone });
+				const res = await review(root);
+				expect(res.removed).toEqual(["..foo.ts:gone", "src/link.ts:gone"]);
+				expect(res.out).not.toContain("NOT COMPARED");
+			});
+
+			test("a link follows its target when --changed starts with ./", async () => {
+				const { root } = create({ "src/a.ts": A }, () => {});
+				symlinkSync("a.ts", join(root, "src/link.ts"));
+				runGit(root, ["add", "-A"]);
+				runGit(root, ["commit", "-q", "-m", "link"]);
+				write(root, { "src/a.ts": withoutGone });
+				const res = await review(root, "--changed", "./src/a.ts");
+				expect(res.removed).toEqual(["src/a.ts:gone", "src/link.ts:gone"]);
+			});
+
+			test("a file that cannot be looked at is not taken for a removed one", async () => {
+				if (process.getuid?.() === 0) return; // root reads every folder
+				const { root } = create({ "src/lock/a.ts": A }, () => {});
+				chmodSync(join(root, "src/lock"), 0o000);
+				try {
+					const res = await review(root, "--changed", "src/lock/a.ts");
+					expect(res.removed).toEqual([]);
+					expect(res.out).toContain("not compared: src/lock/a.ts (");
+				} finally {
+					chmodSync(join(root, "src/lock"), 0o755);
+				}
+			});
+
 			test("deleted and moved files are still reported", async () => {
 				const base = {
 					".gitignore": "gen/\n",
@@ -1796,6 +1907,10 @@ describe("change review — both sides index the same files", () => {
 				runGit(repo, ["config", "core.splitIndex", "true"]);
 				write(repo, { ".git/hooks/post-index-change": "#!/bin/sh\ntouch hook-ran\n" });
 				chmodSync(join(repo, ".git/hooks/post-index-change"), 0o755);
+				write(repo, { ".git/monitor": "#!/bin/sh\ntouch monitor-ran\n" });
+				chmodSync(join(repo, ".git/monitor"), 0o755);
+				runGit(repo, ["config", "core.fsmonitor", join(repo, ".git/monitor")]);
+				runGit(repo, ["config", "core.untrackedCache", "true"]);
 				const snapshot = () =>
 					(readdirSync(repo, { recursive: true, withFileTypes: true }) as Dirent[])
 						.filter((entry) => entry.isFile() && !entry.name.startsWith("graph.db"))
@@ -1805,9 +1920,23 @@ describe("change review — both sides index the same files", () => {
 				const before = snapshot();
 				expect((await review(root)).removed).toEqual(["src/a.ts:gone"]);
 				expect(snapshot()).toEqual(before);
+				// The hook does run when nothing turns it off.
+				runGit(repo, ["status"]);
+				expect(existsSync(join(repo, "monitor-ran"))).toBe(true);
 			});
 		});
 	}
+
+	test("files that are not compared may be named with ./", () => {
+		const [spec, bindings] = [validateSpecSource(BASELINE_SPEC, "s"), validateBindingsSource(BASELINE_BINDINGS, "b")];
+		if (!spec.ok || !bindings.ok) throw new Error("invalid fixture");
+		const report = reviewChange({
+			baseline: { spec: spec.document, specFile: "s" },
+			proposed: { spec: spec.document, specFile: "s", bindings: bindings.document, sourceRevision: "r" },
+			notCompared: ["./src/b.ts", "src/a.ts", "src/b.ts", ""],
+		});
+		expect(report.notCompared).toEqual(["src/a.ts", "src/b.ts"]);
+	});
 
 	test("a project that the change adds has no baseline files", async () => {
 		const repo = createProjectDir("same-files-new", { "README.md": "" });

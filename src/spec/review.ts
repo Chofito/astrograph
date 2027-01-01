@@ -13,7 +13,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { AffectedResult, Graph, Resolution, SymbolInfo } from "../core";
+import {
+	type AffectedResult,
+	type Config,
+	type Graph,
+	indexableNames,
+	type Resolution,
+	type SymbolInfo,
+	splitPathQualifiedSymbol,
+} from "../core";
 import { INDEX_DIR } from "../core/config";
 import { Out } from "../format";
 import { type BindingsDocument, type BindingsResolution, type ResolvedBindingEntry, resolveBindings } from "./bindings";
@@ -55,6 +63,8 @@ export interface ChangeReviewInput {
 	changedFiles?: string[];
 	/** Files that one of the two indexes skipped: nothing in them counts as removed, added or broken. */
 	notCompared?: string[];
+	/** Those of `notCompared` that the project has and its index skipped: a symbol missing there may exist. */
+	skipped?: string[];
 	/** Declared scope file paths or directory prefixes for detecting new unmapped entry points. */
 	declaredScope?: string[];
 	/** Explicit doc/decision pointers (e.g. DECISIONS.md, docs/rules.md). */
@@ -123,6 +133,8 @@ export interface OperationReview {
 	bindingStatus: BindingReviewStatus;
 	isDrift: boolean;
 	entries: ResolvedBindingEntry[];
+	/** Targets of `entries` that nobody could look for, because the index of the project skipped their file. */
+	skippedTargets: string[];
 	removedBaselineTargets: string[];
 	cases: CaseReview[];
 	unchangedCallers: UnchangedCaller[];
@@ -218,7 +230,8 @@ interface IndexedSpecCase {
 	ruleSource?: string;
 }
 
-function normalizePath(raw: string): string {
+/** How the review writes the path of a project file, for paths that people write. */
+export function normalizePath(raw: string): string {
 	return raw.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
 }
 
@@ -321,9 +334,11 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 	const comparable = proposed.graph && input.changedFiles;
 	const baseline = comparable ? input.baseline : { ...input.baseline, graph: undefined };
 	const depth = input.depth ?? 3;
-	const changedFiles = [...new Set((input.changedFiles ?? []).map(normalizePath).filter(Boolean))].sort();
+	const uniquePaths = (paths: string[] = []) => [...new Set(paths.map(normalizePath).filter(Boolean))].sort();
+	const changedFiles = uniquePaths(input.changedFiles);
 	const changedSet = new Set(changedFiles);
-	const notCompared = new Set(input.notCompared);
+	const notCompared = new Set(uniquePaths(input.notCompared));
+	const skippedFiles = new Set(uniquePaths(input.skipped));
 
 	const baselineSpec: SpecDocument = baseline.spec ?? { version: 1, operations: [], rules: [] };
 	const proposedSpecRev = computeSpecRevision(proposed.spec);
@@ -592,6 +607,11 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 			const baseRawTargets = baseRawBindingsByOp.get(opId) ?? [];
 			const baselineHadBinding = baseRawTargets.length > 0;
 
+			const skipped = (propBinding?.entries ?? []).filter(
+				(e) => e.status === "missing" && skippedFiles.has(splitPathQualifiedSymbol(e.target)?.path ?? ""),
+			);
+			const broken = (propBinding?.entries ?? []).filter((e) => e.status !== "bound" && !skipped.includes(e));
+
 			let bindingStatus: BindingReviewStatus;
 			let removedBaselineTargets: string[] = [];
 			if (!propRule?.operations.includes(opId)) {
@@ -604,16 +624,12 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 				} else {
 					bindingStatus = "planned";
 				}
-			} else if (
-				!proposed.graph ||
-				(propBinding.status === "missing" &&
-					propBinding.entries.every((e) => e.status === "bound" || isIn(notCompared, e.target)))
-			) {
+			} else if (!proposed.graph) {
 				bindingStatus = "unresolved-binding";
-			} else if (propBinding.status === "missing") {
-				bindingStatus = "missing-binding";
-			} else if (propBinding.status === "ambiguous") {
-				bindingStatus = "ambiguous-binding";
+			} else if (broken.length > 0) {
+				bindingStatus = broken.some((e) => e.status === "missing") ? "missing-binding" : "ambiguous-binding";
+			} else if (skipped.length > 0) {
+				bindingStatus = "unresolved-binding";
 			} else {
 				bindingStatus = "bound";
 			}
@@ -916,6 +932,7 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 				bindingStatus,
 				isDrift: opHasDrift,
 				entries: propBinding?.entries ?? [],
+				skippedTargets: skipped.map((e) => e.target),
 				removedBaselineTargets,
 				cases: caseReviews,
 				unchangedCallers: [...opCallerMap.values()],
@@ -1046,11 +1063,6 @@ export function reviewChange(input: ChangeReviewInput): ChangeReviewReport {
 	};
 }
 
-/** Whether a binding target (`path:symbol`) is in one of `files`. */
-function isIn(files: Iterable<string>, target: string): boolean {
-	return [...files].some((path) => target.startsWith(`${path}:`));
-}
-
 const NOT_CHECKED: Record<NonNullable<ChangeReviewReport["unchecked"]>, string> = {
 	"no-project-index": "CODE NOT CHECKED (no project index)",
 	"no-changed-files": "CHANGED AND REMOVED CODE NOT CHECKED (changed files unknown)",
@@ -1158,8 +1170,9 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 			} else if (op.bindingStatus !== "planned") {
 				for (const entry of op.entries) {
 					if (entry.status !== "bound") {
-						const skipped = isIn(notCompared, entry.target);
-						const status = skipped ? "unresolved-binding" : op.bindingStatus;
+						const skipped = op.skippedTargets.includes(entry.target);
+						const status =
+							skipped || op.bindingStatus === "unresolved-binding" ? "unresolved-binding" : `${entry.status}-binding`;
 						const reason = skipped ? "its file was not compared" : entry.reason;
 						lines.push(`    [${status}] ${entry.target}${reason ? ` — ${reason}` : ""}`);
 						for (const cand of entry.candidates.slice(0, 3)) {
@@ -1465,26 +1478,21 @@ export function listGitChangedFiles(projectDir: string, baseRef: string): string
 		// `git diff` refreshes the index whatever the options, so it gets a copy.
 		const index = resolve(realpathSync(root), runGit(root, ["rev-parse", "--git-path", "index"]).replace(/\n$/, ""));
 		const copy = join(temp, "index");
-		if (existsSync(index)) {
+		// Git compares the time of its index with that of each file to know which ones it has to read. It is taken
+		// before the copy: if Git writes the index in between, an older time only makes it read more.
+		const time = statSync(index, { throwIfNoEntry: false });
+		if (time) {
 			copyFileSync(index, copy);
-			// Git compares this time with that of each file to know which ones it has to read.
-			const { atime, mtime } = statSync(index);
-			utimesSync(copy, atime, mtime);
+			utimesSync(copy, time.atime, time.mtime);
 		}
 		const diff = ["diff", "--name-only", "--no-renames", "--relative", "-z", "--end-of-options", baseRef, "--"];
-		names.push(...runGitOnIndex(root, copy, diff).split("\0"));
+		const untracked = ["ls-files", "--others", "--exclude-standard", "-z"];
+		for (const args of [diff, untracked]) names.push(...runGitOnIndex(root, copy, args).split("\0"));
 	} catch (error) {
 		throw new ReviewBaselineError(`git diff against "${baseRef}" failed: ${(error as Error).message}`);
 	} finally {
 		rmSync(temp, { recursive: true, force: true });
 	}
-
-	const untracked = Bun.spawnSync(["git", "ls-files", "--others", "--exclude-standard", "-z"], {
-		cwd: root,
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	if (untracked.exitCode === 0) names.push(...untracked.stdout.toString("utf8").split("\0"));
 	return [...new Set(names)].filter((p) => p && p !== INDEX_DIR && !p.startsWith(`${INDEX_DIR}/`)).sort();
 }
 
@@ -1594,10 +1602,10 @@ export function resolveGitCommit(cwd: string, ref: string): string {
 export interface ExtractedRevision {
 	dir: string;
 	revision: string;
-	/** What Git tracks there, without the links that lead out of the copy. */
+	/** What Git tracks there and the copy can show. */
 	files: string[];
-	/** The same, with those links. */
-	tracked: Set<string>;
+	/** Tracked links whose target is not in the copy: it is outside the project, or Git does not track it. */
+	unreadable: string[];
 	/** Tracked links to files of the copy, with their targets. */
 	links: { path: string; target: string }[];
 	cleanup: () => void;
@@ -1621,21 +1629,23 @@ export function extractGitRefToTemp(projectDir: string, baseRef: string): Extrac
 		const dir = join(temp, "tree", git("rev-parse", "--show-prefix").replace(/\n$/, ""));
 		mkdirSync(dir, { recursive: true });
 
-		const tracked = new Set<string>();
 		const files: string[] = [];
+		const unreadable: string[] = [];
 		const links: ExtractedRevision["links"] = [];
 		for (const line of git("ls-files", "-z", "--stage").split("\0")) {
 			if (!line) continue;
 			const path = line.slice(line.indexOf("\t") + 1);
-			tracked.add(path);
 			if (line.startsWith("120000")) {
 				const target = existsSync(join(dir, path)) ? relative(dir, realpathSync(join(dir, path))) : "..";
-				if (target.startsWith("..") || isAbsolute(target)) continue;
+				if (target === ".." || target.startsWith(`..${sep}`) || isAbsolute(target)) {
+					unreadable.push(path);
+					continue;
+				}
 				links.push({ path, target: target.split(sep).join("/") });
 			}
 			files.push(path);
 		}
-		return { dir, revision: `git:${sha}`, files, tracked, links, cleanup };
+		return { dir, revision: `git:${sha}`, files, unreadable, links, cleanup };
 	} catch (error) {
 		cleanup();
 		throw new ReviewBaselineError(`cannot extract "${baseRef}": ${(error as Error).message}`);
@@ -1643,27 +1653,44 @@ export function extractGitRefToTemp(projectDir: string, baseRef: string): Extrac
 }
 
 /**
- * Files that only one index has although both revisions have the file: one side skipped it, for its size or because
- * Git ignores it there. Their symbols were neither removed nor added.
+ * Files of the baseline that cannot be compared, so their symbols were neither removed nor added: one index skipped
+ * the file, for its size or because Git ignores it there, or it is a link that the copy of the baseline cannot follow.
+ * `skipped` has those that the project still has and did not index.
  */
-export function findNotCompared(projectDir: string, project: Graph, baseline: Graph, tracked: Set<string>): string[] {
+export function findNotCompared(
+	projectDir: string,
+	config: Config,
+	project: Graph,
+	baseline: Graph,
+	{ files, unreadable }: Pick<ExtractedRevision, "files" | "unreadable">,
+): { notCompared: string[]; skipped: string[] } {
 	const root = realpathSync(projectDir);
-	const [inProject, inBaseline] = [project, baseline].map((graph) => new Set(graph.files().map((f) => f.path)));
-	return [
-		...[...(inBaseline ?? [])].filter((path) => !inProject?.has(path) && isFileAt(root, path)),
-		...[...(inProject ?? [])].filter((path) => !inBaseline?.has(path) && tracked.has(path)),
-	].sort();
+	const inProject = new Set(project.files().map((f) => f.path));
+	const inBaseline = new Set(baseline.files().map((f) => f.path));
+	const links = indexableNames(unreadable, config);
+	const skipped = [...inBaseline, ...links].filter((path) => !inProject.has(path) && isFileAt(root, path));
+	const onlyInProject = files.filter((path) => inProject.has(path) && !inBaseline.has(path));
+	return { notCompared: [...skipped, ...links, ...onlyInProject], skipped };
 }
 
-/** Whether `root` has a file with exactly this name, and not one that a link or a disk that ignores case leads to. */
+/**
+ * Whether `root` has a file with exactly this name, and not one that a link or a disk that ignores case leads to. When
+ * it cannot be known, because a folder is not readable or the file disappears meanwhile, the answer is yes: a file that
+ * was not compared is better than a false removal.
+ */
 function isFileAt(root: string, path: string): boolean {
 	const same = (a: string, b: string) => a.normalize("NFC") === b.normalize("NFC");
 	const file = join(root, path);
 	const folder = dirname(file);
-	return (
-		existsSync(file) &&
-		statSync(file).isFile() &&
-		same(realpathSync(folder), folder) &&
-		readdirSync(folder).some((name) => same(name, basename(file)))
-	);
+	try {
+		if (!statSync(file).isFile()) return false;
+	} catch (error) {
+		const { code } = error as NodeJS.ErrnoException;
+		return code !== "ENOENT" && code !== "ENOTDIR";
+	}
+	try {
+		return same(realpathSync(folder), folder) && readdirSync(folder).some((name) => same(name, basename(file)));
+	} catch {
+		return true;
+	}
 }

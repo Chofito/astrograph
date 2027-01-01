@@ -18,6 +18,7 @@ import {
 	formatChangeReview,
 	type JsonValue,
 	listGitChangedFiles,
+	normalizePath,
 	type ResolvedBindingEntry,
 	type ReverseBindingLookup,
 	ReviewBaselineError,
@@ -577,7 +578,7 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 	let baseProject: Project | undefined;
 	let baseCleanup: (() => void) | undefined;
 	let baselineSourceRev: string | undefined;
-	let notCompared: string[] | undefined;
+	let uncompared: ReturnType<typeof findNotCompared> | undefined;
 
 	try {
 		// An index above the project names files from its own root, so the same path would be another file.
@@ -594,10 +595,12 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 			baseCleanup = extracted.cleanup;
 			baseProject = Project.open(extracted.dir, { create: true });
 			// Both sides follow the rules of the project, or code that only one of them skips would look removed.
-			await baseProject.sync({ config: loadConfig(proposedDir), files: extracted.files });
-			notCompared = findNotCompared(proposedDir, proposedProject.graph, baseProject.graph, extracted.tracked);
+			const config = loadConfig(proposedDir);
+			await baseProject.sync({ config, files: extracted.files });
+			uncompared = findNotCompared(proposedDir, config, proposedProject.graph, baseProject.graph, extracted);
 			// What a link shows changes with its target, which is the only one that Git names.
-			for (const { path, target } of extracted.links) if (changedFiles?.includes(target)) changedFiles.push(path);
+			const changed = new Set(changedFiles?.map(normalizePath));
+			for (const { path, target } of extracted.links) if (changed.has(target)) changedFiles?.push(path);
 		} else if (baseRef) {
 			baselineSourceRev = `git:${resolveGitCommit(proposedDir, baseRef)}`;
 		} else if (baseDir) {
@@ -633,7 +636,7 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 				evidenceFile: evidenceInput,
 			},
 			changedFiles,
-			notCompared,
+			...uncompared,
 			declaredScope: stringListValue(parsed.values, "scope"),
 			docs: stringListValue(parsed.values, "doc"),
 			depth,

@@ -59,6 +59,7 @@ export {
 	findNotCompared,
 	formatChangeReview,
 	listGitChangedFiles,
+	normalizePath,
 	type OperationReview,
 	type ProposedSnapshot,
 	type RemovedBaselineSymbol,

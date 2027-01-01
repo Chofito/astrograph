@@ -200,9 +200,10 @@ export function computeSourceRevision(projectDir: string): SourceRevisionInfo {
 		const relSubdir = relative(gitRoot, root).replace(/\\/g, "/");
 		const indexPrefix = relSubdir ? `${relSubdir}/${INDEX_DIR}` : INDEX_DIR;
 
-		// Without this option `git status` also writes the index of the repository.
+		// Without these options `git status` also writes the index of the repository and can run a program it names.
+		const options = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
 		const statusResult = Bun.spawnSync(
-			["git", "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."],
+			["git", ...options, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."],
 			{ cwd: root, stdout: "pipe", stderr: "pipe" },
 		);
 

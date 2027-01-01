@@ -56,10 +56,12 @@ on the way (with `--base`), an unreadable file or a name that differs only in le
 A count that needs a missing index is reported as not computed, never as zero.
 The checkout for `--base` (`extractGitRefToTemp`) goes through an index file of its own. Git lists the files
 it tracks there, and `scan` applies the project's `config.json` to that list, so the `.gitignore` and
-`export-ignore` of the revision hide nothing. Links that leave the project are left out. A file that both revisions
-have and only one index holds (`findNotCompared`) is named in the report, and its symbols count neither
-as removed nor as new. Commands that would refresh the user's Git index work on a copy. A moved file
-is a changed file under both names.
+`export-ignore` of the revision hide nothing. A file that both revisions have and only one index holds, or a
+link that leaves the project, also a deleted one, is named in the report (`findNotCompared`). Its symbols count neither
+as removed nor as new. A binding is unresolved only if the project still has its file and did not index it.
+In a file that the project did index, or that is gone, a missing symbol is a broken binding. Commands
+that would refresh the user's Git index work on a copy, and none runs the program of `core.fsmonitor`. A
+moved file is a changed file under both names.
 
 `rules` is a catalog tool over the same files (`spec/rules.ts`). It ranks (rule, operation) pairs by
 their worst case outcome and prints summaries. Cases, logs and code are separate views, split into

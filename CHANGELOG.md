@@ -14,8 +14,11 @@
   `export-ignore` leaves out of `git archive`. The baseline has every file that Git tracks in that
   revision, under the rules of the project. A file that only one side indexes, for example because it
   crossed `maxFileSize`, is not reported as removed or new: the first line says `1 FILE NOT COMPARED`
-  and the report names it. A moved file is also reported under its old name, with the callers that still use it. The review no longer
-  refreshes the Git index or runs Git hooks
+  and the report names it. Bindings to a file that the project skips are not counted as broken. A moved file is
+  also reported under its old name, with the callers that still use it. The review no longer refreshes
+  the Git index or runs Git hooks
+  ([#112](https://github.com/Chofito/astrograph/issues/112)).
+- Indexing, `spec check` and `rules` no longer run the program that `core.fsmonitor` names
   ([#112](https://github.com/Chofito/astrograph/issues/112)).
 - Outside a Git repository, a negated pattern in `.gitignore` no longer brings back files that `exclude`
   or the default excludes skip ([#112](https://github.com/Chofito/astrograph/issues/112)).
