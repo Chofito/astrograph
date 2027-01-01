@@ -1632,6 +1632,15 @@ describe("change review — both sides index the same files", () => {
 				expect(res.out).toContain("0 removed baseline symbol(s)");
 			});
 
+			test("an unresolved binding alone does not imply zero broken bindings", async () => {
+				const bindings = "specs/rooms.bindings.yaml";
+				const symbols = "version: 1\nbindings:\n  - operation: rooms.create\n    symbol: src/a.ts:kept\n";
+				const { root } = create({ "src/a.ts": A, [bindings]: symbols }, (dir) => write(dir, { "src/a.ts": A + big }));
+				const res = await review(root, "--bindings", bindings);
+				expect(res.out).toContain("[unresolved-binding] src/a.ts:kept");
+				expect(res.out).toContain("bindings & scope: broken bindings not computed");
+			});
+
 			test("a binding to a file that is not compared is not broken", async () => {
 				const bindings = "specs/rooms.bindings.yaml";
 				const symbols = BASELINE_BINDINGS.replace("booking.ts:createBooking", "a.ts:kept").replace(

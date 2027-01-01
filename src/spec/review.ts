@@ -1099,7 +1099,8 @@ export function formatChangeReview(report: ChangeReviewReport, maxTokens = 3000)
 			: `${notChecked}, no drift in what was checked`
 		: (found ?? "NO DRIFT DETECTED");
 	const unresolved =
-		unchecked && report.rules.some((r) => r.operations.some((o) => o.bindingStatus === "unresolved-binding"));
+		(unchecked || c.missingOrBrokenBindings === 0) &&
+		report.rules.some((r) => r.operations.some((o) => o.bindingStatus === "unresolved-binding"));
 	const broken = unresolved ? "broken bindings not computed" : `${c.missingOrBrokenBindings} broken`;
 	const unmapped =
 		unchecked === "no-project-index" || unchecked === "no-changed-files"
