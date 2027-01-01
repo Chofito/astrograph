@@ -332,6 +332,31 @@ describe("indexing", () => {
 		expect(paths.some((p) => p.startsWith("node_modules/"))).toBe(false);
 	});
 
+	test("outside git, .gitignore cannot bring back what the defaults or the configuration exclude", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "astrograph-ignore-"));
+		const files = {
+			".gitignore": "skipped/*\n!skipped/back.ts\n!a.min.js\n!own/\n!own/a.ts\n",
+			".astrograph/config.json": '{ "exclude": ["own/"] }',
+			"a.min.js": "",
+			"own/a.ts": "",
+			"skipped/a.ts": "",
+			"skipped/back.ts": "",
+			"src/a.ts": "",
+		};
+		for (const [path, content] of Object.entries(files)) {
+			mkdirSync(dirname(join(dir, path)), { recursive: true });
+			writeFileSync(join(dir, path), content);
+		}
+		const outside = Project.open(dir);
+		try {
+			await outside.sync();
+			expect(outside.graph.files().map((f) => f.path)).toEqual(["skipped/back.ts", "src/a.ts"]);
+		} finally {
+			outside.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("a second sync with no changes does nothing", async () => {
 		const result = await project.sync();
 		expect(result.added + result.modified + result.removed).toBe(0);

@@ -7,6 +7,24 @@ Format: **date — decision.** *Why:* … *Revisit if:* …
 
 ---
 
+**2027-01-01 — The baseline of a review is checked out through a private Git index.**
+*Why:* `git archive` leaves out what `export-ignore` says, and the unpacked folder is not a repository, so
+its `.gitignore` also hid files that Git tracks. Code removed from those files gave `NO DRIFT DETECTED`. `git read-tree` and
+`git checkout-index` with `GIT_INDEX_FILE` in the temporary folder write every tracked file, and
+`git ls-files` on that index says which they are.
+
+- **`git worktree add` was rejected**: it writes to the Git folder of the user. So do `git status`, unless told not
+  to, and `git diff`, always: both refresh the index and can run a hook. `git diff` gets a copy of the
+  index with the same modification time, because Git needs that time to notice an edit made right after
+  the index was written.
+- **A file that one side skips is named, not guessed.** Indexing it anyway would ignore `maxFileSize`, a
+  limit that the user chose. Taking its symbols as removed or new would be false.
+- **Renames are not paired.** With Git's default, a moved file counted only under its new name, and callers
+  of the old path went unreported. The price is one removed and one new symbol for each one that moved.
+
+*Revisit if:* links that leave a package inside a monorepo are common enough that not comparing them
+hides real changes (then also check out their targets).
+
 **2026-12-31 — `docs` continues with a digest of what was shown, and each list item is a result.**
 *Why:* these are the choices that the entry about word search left open.
 

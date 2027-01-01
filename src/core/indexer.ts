@@ -21,6 +21,8 @@ export interface SyncOptions {
 	onProgress?: (done: number, total: number) => void;
 	/** Rules of another project, for a copy of its code. Default: the `config.json` of the indexed root. */
 	config?: Config;
+	/** The files of that copy, before `config` applies. Default: what git or the folder lists. */
+	files?: string[];
 }
 
 const BATCH_SIZE = 100;
@@ -51,7 +53,7 @@ export async function syncIndex(
 	for (const row of db.query<StoredFile & { path: string }, []>("SELECT path, size, mtime FROM files").all()) {
 		stored.set(row.path, row);
 	}
-	const scanned = scanFiles(root, config);
+	const scanned = scanFiles(root, config, options.files);
 
 	const result: SyncResult = { added: 0, modified: 0, removed: 0, unchanged: 0, failed: 0, durationMs: 0 };
 	const seen = new Set(scanned.map((f) => f.path));

@@ -337,6 +337,10 @@ callers, tests, broken bindings and removed symbols. `--base` indexes the baseli
 `--base-dir` without an index gives `REMOVED CODE NOT CHECKED`. With only `--base-spec`, nothing says
 which code changed: callers and tests cover the bound operations only.
 
+`--base` reads every file that Git tracks in that revision, under the `exclude` and `maxFileSize` of the
+project. When only one side can index a file, for example because it grew past `maxFileSize`, the first
+line says `1 FILE NOT COMPARED` and the report names it. Its symbols count neither as removed nor as new.
+
 When the baseline does not have the spec, the first lines say `NO APPROVED BASELINE`, how many cases
 are new and which path was looked for. A passing observation is then shown as `passing on a proposed
 expectation`: it does not mean that anyone approved the case. If the spec was renamed, save the old

@@ -14,9 +14,11 @@ import {
 	evaluateEvidence,
 	extractGitRefToTemp,
 	findBaselineFile,
+	findNotCompared,
 	formatChangeReview,
 	type JsonValue,
 	listGitChangedFiles,
+	normalizePath,
 	type ResolvedBindingEntry,
 	type ReverseBindingLookup,
 	ReviewBaselineError,
@@ -576,6 +578,7 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 	let baseProject: Project | undefined;
 	let baseCleanup: (() => void) | undefined;
 	let baselineSourceRev: string | undefined;
+	let uncompared: ReturnType<typeof findNotCompared> | undefined;
 
 	try {
 		// An index above the project names files from its own root, so the same path would be another file.
@@ -586,15 +589,20 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 		}
 
 		// The baseline code is only read to compare it with the project's index.
-		if (baseRef && !proposedProject) {
-			baselineSourceRev = `git:${resolveGitCommit(proposedDir, baseRef)}`;
-		} else if (baseRef) {
+		if (baseRef && proposedProject) {
 			const extracted = extractGitRefToTemp(proposedDir, baseRef);
 			baselineSourceRev = extracted.revision;
 			baseCleanup = extracted.cleanup;
 			baseProject = Project.open(extracted.dir, { create: true });
 			// Both sides follow the rules of the project, or code that only one of them skips would look removed.
-			await baseProject.sync({ config: loadConfig(proposedDir) });
+			const config = loadConfig(proposedDir);
+			await baseProject.sync({ config, files: extracted.files });
+			uncompared = findNotCompared(proposedDir, config, proposedProject.graph, baseProject.graph, extracted);
+			// What a link shows changes with its target, which is the only one that Git names.
+			const changed = new Set(changedFiles?.map(normalizePath));
+			for (const { path, target } of extracted.links) if (changed.has(target)) changedFiles?.push(path);
+		} else if (baseRef) {
+			baselineSourceRev = `git:${resolveGitCommit(proposedDir, baseRef)}`;
 		} else if (baseDir) {
 			baselineSourceRev = computeSourceRevision(baseDir).revision;
 			const baseRoot = findProjectRoot(baseDir);
@@ -628,6 +636,7 @@ async function runSpecReview(args: string[], ctx: CliContext): Promise<CliRunRes
 				evidenceFile: evidenceInput,
 			},
 			changedFiles,
+			...uncompared,
 			declaredScope: stringListValue(parsed.values, "scope"),
 			docs: stringListValue(parsed.values, "doc"),
 			depth,
